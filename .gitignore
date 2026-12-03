@@ -16,6 +16,8 @@ frontend/src/generated/
 .env
 .env.*
 !.env.example
+# the root template holds local credentials: keep it out of git (frontend/.env.example stays tracked)
+/.env.example
 *.local
 
 # Logs & OS

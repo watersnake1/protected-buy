@@ -1,25 +1,32 @@
-import { useConnection, useConnect, useConnectors, useDisconnect } from 'wagmi'
+import { useConnect, useConnection, useConnectors, useDisconnect, useSwitchChain } from 'wagmi'
+import { TARGET_CHAIN_ID } from '../config/contracts'
+import { Button } from './ui'
 
 function shorten(address: string) {
   return `${address.slice(0, 6)}…${address.slice(-4)}`
 }
 
 export function ConnectButton() {
-  const { address, chain, isConnected } = useConnection()
+  const { address, chainId, isConnected } = useConnection()
   const connectors = useConnectors()
   const { mutate: connect, isPending, error } = useConnect()
   const { mutate: disconnect } = useDisconnect()
+  const { mutate: switchChain, isPending: switching } = useSwitchChain()
 
   if (isConnected && address) {
     return (
-      <div className="flex items-center gap-3 text-sm">
-        <span className="rounded-full bg-neutral-200 px-3 py-1 dark:bg-neutral-800">
-          {chain?.name ?? 'Unknown chain'}
+      <div className="flex items-center gap-2 text-sm">
+        {chainId !== TARGET_CHAIN_ID && (
+          <Button variant="danger" disabled={switching} onClick={() => switchChain({ chainId: TARGET_CHAIN_ID })}>
+            Switch to {TARGET_CHAIN_ID === 1 ? 'Ethereum' : 'Anvil fork'}
+          </Button>
+        )}
+        <span className="rounded-lg border border-neutral-300 px-3 py-2 font-mono dark:border-neutral-700">
+          {shorten(address)}
         </span>
-        <span className="font-mono">{shorten(address)}</span>
-        <button className="rounded-md border px-3 py-1" onClick={() => disconnect()}>
+        <Button variant="secondary" onClick={() => disconnect()}>
           Disconnect
-        </button>
+        </Button>
       </div>
     )
   }
@@ -27,14 +34,13 @@ export function ConnectButton() {
   return (
     <div className="flex items-center gap-2 text-sm">
       {connectors.map((connector) => (
-        <button
+        <Button
           key={connector.uid}
-          className="rounded-md bg-neutral-900 px-3 py-1 text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
           disabled={isPending}
-          onClick={() => connect({ connector })}
+          onClick={() => connect({ connector, chainId: TARGET_CHAIN_ID })}
         >
-          {connector.name}
-        </button>
+          {connector.name === 'Injected' ? 'Connect wallet' : connector.name}
+        </Button>
       ))}
       {error && <span className="text-red-600">{error.message}</span>}
     </div>

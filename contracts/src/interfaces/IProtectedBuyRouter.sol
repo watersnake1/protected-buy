@@ -201,6 +201,23 @@ interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
 
     function ownerOf(uint256 positionId) external view returns (address);
 
+    /// @notice Next position id to be minted; ids are sequential from 1.
+    function nextPositionId() external view returns (uint256);
+
+    function liveBucketAt(int24 strike) external view returns (uint32);
+
+    function entriesPaused() external view returns (bool);
+
+    function PANOPTIC_POOL() external view returns (address);
+
+    function CT_USDC() external view returns (address);
+
+    function CT_WETH() external view returns (address);
+
+    function USDC() external view returns (address);
+
+    function WETH() external view returns (address);
+
     // ------------------------------------------------------------------ admin
 
     function setParams(Params calldata p) external;

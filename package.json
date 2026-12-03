@@ -16,7 +16,8 @@
     "fmt:check": "cd contracts && forge fmt --check",
     "codegen": "pnpm --filter frontend codegen",
     "anvil": "anvil",
-    "anvil:fork": "anvil --fork-url \"$MAINNET_RPC_URL\" --chain-id 31337",
-    "dev": "pnpm --filter frontend dev"
+    "anvil:fork": "anvil --fork-url \"$MAINNET_RPC_URL\" --chain-id 31337 --block-time 12",
+    "dev": "pnpm --filter frontend dev",
+    "dev:setup": "node scripts/dev-setup.mjs"
   }
 }

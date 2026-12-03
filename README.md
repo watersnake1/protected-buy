@@ -16,7 +16,11 @@ contracts/          Foundry project (Solidity 0.8.26, Cancun, via-IR)
   script/           Deploy.s.sol (router behind a 48 h TimelockController), DeployLib.sol
   lib/              git submodules (see below)
 frontend/           Vite + React 19 + TypeScript, wagmi 3 / viem, Tailwind 4
+  src/components/   BuyPanel, PositionsPanel (unwind / claim / top up), MarketStrip, ConnectButton
+  src/hooks/        market data, buy quote, position discovery, transactions
+  src/lib/math.ts   strike and price math (mirrors contracts/src/libraries/BucketLib.sol)
   src/generated/    typed ABIs and hooks from the Foundry build (git-ignored; `pnpm codegen`)
+scripts/            dev-setup.mjs, write-dev-env.mjs
 ```
 
 ## Setup
@@ -31,6 +35,25 @@ cp frontend/.env.example frontend/.env.local
 pnpm build                           # forge build → wagmi codegen → vite build
 ```
 
+## Local development (anvil mainnet fork)
+
+The router isn't on mainnet yet, so the frontend runs against a local fork:
+
+```sh
+pnpm anvil:fork                      # terminal 1: needs MAINNET_RPC_URL in your environment
+pnpm dev:setup                       # terminal 2: deploy the router, sell puts on its grid, fund a dev wallet
+pnpm dev                             # terminal 2: http://localhost:5173
+```
+
+`dev:setup` deploys the router to the fork, sells puts on the router's strike grid (85–95% floors) so buys have
+seller liquidity, sends 50,000 USDC to the dev wallet and writes `frontend/.env.local`. The dev wallet is anvil's
+account #1 by default. To use your own wallet instead, run `DEV_USER=0xYourAddress pnpm dev:setup` (it also gets
+100 ETH). In your wallet, add the network *Anvil fork*: RPC `http://127.0.0.1:8545`, chain id `31337`. Restart anvil
+before re-running `dev:setup`.
+
+Anvil's well-known test accounts have EIP-7702 delegations on mainnet (sweepers that forward incoming ETH), and a fork
+inherits them; `dev:setup` clears that code on the fork.
+
 ## Commands
 
 | Command | What it does |
@@ -41,6 +64,7 @@ pnpm build                           # forge build → wagmi codegen → vite bu
 | `FOUNDRY_PROFILE=ci forge test` | Deeper fuzz and invariant runs (from `contracts/`) |
 | `pnpm codegen` | Regenerate `frontend/src/generated/contracts.ts` from `contracts/out` |
 | `pnpm dev` | Frontend dev server |
+| `pnpm dev:setup` | Deploy and seed the router on a running `anvil:fork` (see above) |
 | `pnpm anvil:fork` | Local anvil forked from mainnet (chain id 31337, the frontend's "Foundry" chain) |
 | `pnpm test` | Contract and frontend tests |
 | `pnpm fmt` | `forge fmt` and Prettier |
