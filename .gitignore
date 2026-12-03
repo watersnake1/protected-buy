@@ -30,3 +30,7 @@ frontend/src/generated/
 !.vscode/extensions.json
 !.vscode/settings.json
 node_modules
+
+# deployment records and broadcast logs from fork dry runs
+contracts/deployments/*.fork.json
+contracts/broadcast-fork/

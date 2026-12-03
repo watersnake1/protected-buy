@@ -218,6 +218,8 @@ interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
 
     function WETH() external view returns (address);
 
+    function swapAdapter() external view returns (address);
+
     // ------------------------------------------------------------------ admin
 
     function setParams(Params calldata p) external;

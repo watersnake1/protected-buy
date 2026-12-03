@@ -17,7 +17,7 @@ bytecode_hash = "none"
 cbor_metadata = false
 
 ffi = false
-fs_permissions = [{ access = "read", path = "./" }]
+fs_permissions = [{ access = "read", path = "./" }, { access = "read-write", path = "./deployments" }]
 gas_reports = ["ProtectedBuyRouter"]
 # Panoptic tracks price impact per transaction in transient storage, so each top-level call must be its own tx.
 isolate = true

@@ -20,4 +20,7 @@ deviating.
 - Frontend: the router ABI is `IProtectedBuyRouter` (generated). Positions are found by scanning `ownerOf` over
   sequential ids. `useTx` simulates (to decode reverts) and adds a 25% gas buffer: Panoptic's gas use varies with time.
 - Local dev: `pnpm anvil:fork`, then `pnpm dev:setup`, then `pnpm dev` (see README).
+- Sepolia: `pnpm deploy:sepolia` (rehearse with `--dry-run` on `pnpm anvil:fork:sepolia`). Scripts that deploy
+  Panoptic must not import the router (Panoptic builds without via-IR, the router needs it). Panoptic's sources use
+  OZ v5.0.2 (`lib/openzeppelin-contracts-panoptic`, context remapping); after remapping changes run `forge build --force`.
 - Before finishing: `forge fmt`, `forge test`, `pnpm --filter frontend lint typecheck test`.

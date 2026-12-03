@@ -15,5 +15,6 @@ lib/panoptic-v2-core/:@base/=lib/panoptic-v2-core/contracts/base/
 lib/panoptic-v2-core/:@tokens/=lib/panoptic-v2-core/contracts/tokens/
 lib/panoptic-v2-core/:@types/=lib/panoptic-v2-core/contracts/types/
 lib/panoptic-v2-core/:solmate/=lib/solmate/
+lib/panoptic-v2-core/:@openzeppelin/=lib/openzeppelin-contracts-panoptic/
 lib/v4-periphery/:@uniswap/v4-core/=lib/v4-core/
 lib/v4-periphery/:permit2/=lib/permit2/

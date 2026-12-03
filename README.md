@@ -13,7 +13,9 @@ contracts/          Foundry project (Solidity 0.8.26, Cancun, via-IR)
   src/              ProtectedBuyRouter + router/ modules, adapters/, libraries/, interfaces/
   test/unit/        library unit tests
   test/fork/        mainnet-fork tests against the live Panoptic market (skip when MAINNET_RPC_URL is unset)
-  script/           Deploy.s.sol (router behind a 48 h TimelockController), DeployLib.sol
+  script/           Deploy.s.sol (mainnet, router behind a 48 h TimelockController), DeployLib.sol, SeedLib.sol,
+                    DevSetup.s.sol (anvil fork), sepolia/ (Panoptic + router + seeding)
+  deployments/      deployed addresses per network
   lib/              git submodules (see below)
 frontend/           Vite + React 19 + TypeScript, wagmi 3 / viem, Tailwind 4
   src/components/   BuyPanel, PositionsPanel (unwind / claim / top up), MarketStrip, ConnectButton
@@ -54,6 +56,46 @@ before re-running `dev:setup`.
 Anvil's well-known test accounts have EIP-7702 delegations on mainnet (sweepers that forward incoming ETH), and a fork
 inherits them; `dev:setup` clears that code on the fork.
 
+## Deploying to Sepolia
+
+Panoptic has no usable Uniswap v3 market on Sepolia, so the Sepolia deployment brings its own. It runs in three steps:
+
+1. Deploy Panoptic V2 core for v3 pools, with mainnet's live risk parameters, and a market on Sepolia's Uniswap v3
+   USDC/WETH 5 bps pool (Circle test USDC).
+2. Deploy the router behind a `TimelockController`.
+3. Optionally, seed seller liquidity: swap some Sepolia ETH for test USDC and sell puts on the router's grid strikes.
+
+Needs `SEPOLIA_RPC_URL` and `ETHERSCAN_API_KEY` in `.env`, and a keystore for the deployer.
+
+```sh
+cast wallet import deployer --interactive    # once; or set DEPLOYER_ACCOUNT to an existing keystore name
+
+# rehearse on a local fork first
+pnpm anvil:fork:sepolia                                       # terminal 1
+pnpm deploy:sepolia --dry-run --steps panoptic,router,seed    # terminal 2
+
+# then for real (broadcasts, verifies on Etherscan)
+pnpm deploy:sepolia                       # steps 1 and 2
+pnpm deploy:sepolia --steps seed          # step 3: spends SEED_ETH (default 1) Sepolia ETH
+```
+
+Addresses are recorded in `contracts/deployments/sepolia-panoptic.json` and `sepolia-router.json`; dry runs write
+`*.fork.json` files and `contracts/broadcast-fork/` instead (both git-ignored). The script for each step documents its
+variables:
+
+| Variable | Default | Used by |
+| --- | --- | --- |
+| `PANOPTIC_ADMIN` | deployer | step 1: Panoptic guardian admin, treasurer, risk-engine proxy owner |
+| `MULTISIG` | deployer | step 2: timelock proposer, executor and canceller |
+| `GUARDIAN` | `MULTISIG` | step 2: may pause new entries |
+| `TIMELOCK_DELAY` | 3600 (1 hour) | step 2 (mainnet uses 48 hours) |
+| `SEED_ETH` | 1 ether | step 3: Sepolia ETH swapped for the seller's USDC |
+| `SELL_ETH_PER_STRIKE` | sized from collateral | step 3 |
+| `TEST_WALLET`, `TEST_WALLET_USDC` | none | step 3: send test USDC (6 decimals) to a wallet for trying buys |
+
+Test-token prices on that pool are arbitrary (ETH traded near $47k when checked). Seeding must run from an account
+with no positions in the new market. Panoptic V2 is BUSL-1.1; this deploys it on a testnet for testing only.
+
 ## Commands
 
 | Command | What it does |
@@ -65,6 +107,7 @@ inherits them; `dev:setup` clears that code on the fork.
 | `pnpm codegen` | Regenerate `frontend/src/generated/contracts.ts` from `contracts/out` |
 | `pnpm dev` | Frontend dev server |
 | `pnpm dev:setup` | Deploy and seed the router on a running `anvil:fork` (see above) |
+| `pnpm deploy:sepolia` | Sepolia deployment (see above); `--dry-run` against `pnpm anvil:fork:sepolia` |
 | `pnpm anvil:fork` | Local anvil forked from mainnet (chain id 31337, the frontend's "Foundry" chain) |
 | `pnpm test` | Contract and frontend tests |
 | `pnpm fmt` | `forge fmt` and Prettier |
@@ -79,6 +122,7 @@ inherits them; `dev:setup` clears that code on the fork.
 | permit2 | main | USDC pulls via Permit2 |
 | openzeppelin-contracts | v5.7.0 | ERC-6909 receipts, transient reentrancy guard, timelock |
 | panoptic-v2-core | main @ 7db40a3 | PanopticPool, CollateralTracker, TokenId and friends |
+| openzeppelin-contracts-panoptic | v5.0.2 | The OpenZeppelin version Panoptic pins; remapped for Panoptic's sources only |
 | v3-core | Panoptic's pinned commit | Pool interface for the swap adapter; Panoptic import |
 | solady, solmate, clones-with-immutable-args | Panoptic's pinned commits | Panoptic's transitive imports |
 

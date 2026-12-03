@@ -18,6 +18,8 @@
     "anvil": "anvil",
     "anvil:fork": "anvil --fork-url \"$MAINNET_RPC_URL\" --chain-id 31337 --block-time 12",
     "dev": "pnpm --filter frontend dev",
-    "dev:setup": "node scripts/dev-setup.mjs"
+    "dev:setup": "node scripts/dev-setup.mjs",
+    "anvil:fork:sepolia": "anvil --fork-url \"$SEPOLIA_RPC_URL\" --port 8546",
+    "deploy:sepolia": "node scripts/deploy-sepolia.mjs"
   }
 }

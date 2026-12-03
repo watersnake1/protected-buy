@@ -97,7 +97,21 @@ The router, user module and keeper module each sit within about 1.2–1.8 KB of 
 
 Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), and every parameter has hard-coded bounds. `guardian` can pause new entries only; unwind, claim and topUp are never paused.
 
-## 6. Open items
+## 6. Deployments
+
+- **Mainnet** (`script/Deploy.s.sol`): router stack on the live market, owned by a 48-hour `TimelockController`. Simulated against a mainnet fork; not broadcast yet.
+- **Sepolia** (`script/sepolia/`, `pnpm deploy:sepolia`): Panoptic has no usable v3 market on Sepolia, only Uniswap v4 test markets (native-ETH ones with prices pinned at the max tick, and two near-empty WETH ones). So the Sepolia deployment:
+  - deploys Panoptic V2 core for v3 pools, with mainnet's live risk parameters;
+  - creates a market on Sepolia's v3 USDC/WETH 5 bps pool;
+  - deploys the router behind a 1-hour timelock;
+  - can seed put sellers on the router's grid.
+
+  Rehearsed end to end on a Sepolia fork, including a protected buy, a partial unwind and a sell-and-close.
+- Panoptic's sources compile against the OpenZeppelin version Panoptic pins (v5.0.2, `lib/openzeppelin-contracts-panoptic`). Newer OpenZeppelin proxies refuse to deploy without initializer data, which breaks Panoptic's `RiskEngineProxy`.
+- Panoptic transactions use more gas when mined a little after estimation (a new oracle epoch, interest accrual). The deploy tooling uses a 2× gas multiplier and the frontend a 25% buffer.
+- **Premium commission:** mainnet's live risk engine charges a **7.5%** premium commission, not the 2.5% the spec assumes in §2. The router reads it live; the spec's reserve sizing (§3.1) should be recalibrated with it.
+
+## 7. Open items
 
 1. **Q7 calibration** with an archive RPC: in-range premium rate for the default width, p50/p90, to set the default reserve (§3.1 of the spec).
 2. **Invariant fuzzing (M5).** The accounting invariant is asserted in every fork scenario, but there is no stateful random-sequence fuzz yet; it needs a fork-friendly handler and an archive RPC to be fast enough.

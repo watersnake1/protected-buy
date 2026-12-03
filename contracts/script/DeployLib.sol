@@ -14,7 +14,7 @@ import {IPanopticPool} from "src/interfaces/IPanoptic.sol";
 import {IWETH} from "src/interfaces/IWETH.sol";
 import {MainnetAddresses as M} from "src/libraries/MainnetAddresses.sol";
 
-/// @notice Shared deployment logic for the deploy script and the fork tests.
+/// @notice Shared deployment logic for the deploy scripts and the fork tests.
 library DeployLib {
     struct Deployment {
         ProtectedBuyRouter router;
@@ -22,6 +22,14 @@ library DeployLib {
         address userModule;
         address keeperModule;
         address viewModule;
+    }
+
+    /// @notice Where the router trades: the Panoptic market and the Uniswap v3 pool it is built on.
+    struct Venue {
+        IPanopticPool panopticPool;
+        IUniswapV3Pool swapPool;
+        ISignatureTransfer permit2;
+        IWETH weth;
     }
 
     /// @notice Spec §3 defaults.
@@ -43,20 +51,42 @@ library DeployLib {
         });
     }
 
+    function mainnetVenue() internal pure returns (Venue memory) {
+        return Venue({
+            panopticPool: IPanopticPool(M.PANOPTIC_POOL_USDC_WETH),
+            swapPool: IUniswapV3Pool(M.V3_USDC_WETH_500),
+            permit2: ISignatureTransfer(M.PERMIT2),
+            weth: IWETH(M.WETH)
+        });
+    }
+
     function deployMainnet(address owner, address guardian, IProtectedBuyRouterTypes.Params memory params)
+        internal
+        returns (Deployment memory)
+    {
+        return deploy(mainnetVenue(), owner, guardian, params);
+    }
+
+    /// @notice Deploy the swap adapter, the three modules and the router for `venue`.
+    function deploy(Venue memory venue, address owner, address guardian, IProtectedBuyRouterTypes.Params memory params)
         internal
         returns (Deployment memory d)
     {
-        IPanopticPool pp = IPanopticPool(M.PANOPTIC_POOL_USDC_WETH);
-        ISignatureTransfer permit2 = ISignatureTransfer(M.PERMIT2);
-        IWETH weth = IWETH(M.WETH);
-
-        d.adapter = new SwapAdapterV3Direct(IUniswapV3Pool(M.V3_USDC_WETH_500));
-        d.keeperModule = address(new KeeperModule(pp, permit2, weth));
-        d.userModule = address(new UserModule(pp, permit2, weth, d.keeperModule));
-        d.viewModule = address(new ViewModule(pp, permit2, weth, d.keeperModule));
+        d.adapter = new SwapAdapterV3Direct(venue.swapPool);
+        d.keeperModule = address(new KeeperModule(venue.panopticPool, venue.permit2, venue.weth));
+        d.userModule = address(new UserModule(venue.panopticPool, venue.permit2, venue.weth, d.keeperModule));
+        d.viewModule = address(new ViewModule(venue.panopticPool, venue.permit2, venue.weth, d.keeperModule));
         d.router = new ProtectedBuyRouter(
-            pp, d.adapter, permit2, weth, owner, guardian, params, d.userModule, d.keeperModule, d.viewModule
+            venue.panopticPool,
+            d.adapter,
+            venue.permit2,
+            venue.weth,
+            owner,
+            guardian,
+            params,
+            d.userModule,
+            d.keeperModule,
+            d.viewModule
         );
     }
 }
