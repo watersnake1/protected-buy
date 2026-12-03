@@ -1,0 +1,74 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+cache_path = "cache"
+
+# v4-core's PoolManager pins 0.8.26 exactly; Panoptic V2 needs >=0.8.24.
+# Both use transient storage, so Cancun is the minimum EVM version.
+solc_version = "0.8.26"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+bytecode_hash = "none"
+cbor_metadata = false
+
+ffi = false
+fs_permissions = [{ access = "read", path = "./" }]
+gas_reports = ["ProtectedBuyRouter"]
+# Panoptic tracks price impact per transaction in transient storage, so each top-level call must be its own tx.
+isolate = true
+
+# Panoptic's contracts do not compile under via-IR; build them (and anything importing them) with the legacy pipeline.
+additional_compiler_profiles = [{ name = "legacy", via_ir = false, optimizer_runs = 50 }]
+compilation_restrictions = [{ paths = "lib/panoptic-v2-core/contracts/[A-Z]*.sol", via_ir = false, max_optimizer_runs = 50 }]
+
+[profile.default.fuzz]
+runs = 256
+seed = "0x1"
+
+[profile.default.invariant]
+runs = 64
+depth = 64
+fail_on_revert = false
+call_override = false
+
+# Deeper runs for CI / before audits: FOUNDRY_PROFILE=ci forge test
+[profile.ci.fuzz]
+runs = 5_000
+
+[profile.ci.invariant]
+runs = 512
+depth = 256
+
+# Production build: FOUNDRY_PROFILE=prod forge build --sizes
+# Keep optimizer_runs low: the router and its modules sit within ~1-2 KB of the EIP-170 size limit.
+[profile.prod]
+via_ir = true
+optimizer_runs = 200
+
+[rpc_endpoints]
+mainnet = "${MAINNET_RPC_URL}"
+sepolia = "${SEPOLIA_RPC_URL}"
+anvil = "http://127.0.0.1:8545"
+
+[etherscan]
+mainnet = { key = "${ETHERSCAN_API_KEY}" }
+sepolia = { key = "${ETHERSCAN_API_KEY}" }
+
+[fmt]
+line_length = 120
+tab_width = 4
+bracket_spacing = false
+int_types = "long"
+multiline_func_header = "attributes_first"
+quote_style = "double"
+number_underscore = "thousands"
+wrap_comments = true
+ignore = ["lib/**"]
+
+[lint]
+lint_on_build = false

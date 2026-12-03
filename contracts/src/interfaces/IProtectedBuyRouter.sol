@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+/// @title Protected Buy Router: types, events and errors
+/// @notice Swap USDC for spot ETH and open a Panoptic V2 long put covering it, in one transaction.
+/// @dev Based on protected-buy-router-spec.md draft v0.1; see docs/implementation-notes.md for where the code differs.
+interface IProtectedBuyRouterTypes {
+    // ------------------------------------------------------------------ types
+
+    enum BucketStatus {
+        NONE, // unused bucket id
+        ACTIVE, // legs open, protection live
+        EXERCISED, // at least one leg was force-closed or liquidated; waiting for rehedge
+        UNHEDGED, // legs closed; some holders wait for a FIXED_FLOOR rehedge
+        MIGRATED // closed for good; holders moved to successors or kept their payouts
+    }
+
+    enum RehedgeMode {
+        NONE,
+        TRAILING_PCT,
+        FIXED_FLOOR
+    }
+
+    enum UnwindMode {
+        RETURN_RESERVE,
+        SELL_AND_CLOSE
+    }
+
+    struct BuyParams {
+        uint256 usdcIn;
+        uint256 minEthOut;
+        uint16 reserveBps; // share of the purchase kept as margin reserve, default 500
+        uint16 floorBps; // put strike as a share of the post-swap price, default 9000
+        uint16 minCoverageBps; // smallest acceptable coverage ladder rung, default 5000
+        int24[3] putLimits; // tick low, tick high, max spread (passed to Panoptic dispatch)
+        RehedgeMode mode; // default TRAILING_PCT
+        uint256 deadline;
+        bytes permit; // optional Permit2 SignatureTransfer payload: abi.encode(PermitTransferFrom, signature)
+    }
+
+    struct UnwindParams {
+        uint256 positionId;
+        uint128 amount; // ETH notional to unwind
+        UnwindMode mode;
+        int24[3] limits; // tick low, tick high, max spread for the burn/re-mint
+        uint256 minUsdcOut; // SELL_AND_CLOSE only: minimum total USDC returned
+        uint256 deadline;
+    }
+
+    /// @notice Router parameters, settable by the owner (timelock) within hard-coded bounds.
+    struct Params {
+        uint16 minReserveBps;
+        uint16 maxReserveBps;
+        uint16 usdcReserveShareBps; // part of the reserve kept in USDC (Panoptic charges commission and premium in it)
+        uint16 insuranceFeeBps; // charged on notional at entry
+        uint16 maintenanceBps; // per-position equity floor, share of notional
+        uint16 minHealthBps; // protectedBuy reverts below this account health (collateral / requirement)
+        uint16 maxRehedgesPerWindow;
+        uint32 rehedgeWindow;
+        int24 gridSpacing; // strike grid step in ticks
+        int24 width; // Panoptic width of every leg
+        int24 keeperTickTolerance; // tick band around the oracle for keeper-initiated dispatches
+        uint96 keeperBounty; // WETH paid from the insurance fund per successful keeper action
+        uint96 liquidationBounty; // WETH paid from the insurance fund per liquidateUser
+    }
+
+    struct PositionView {
+        address owner;
+        uint32 bucketId;
+        uint8 legIndex;
+        RehedgeMode mode;
+        uint16 floorBps;
+        uint128 notional;
+        int256 sharesUsdc; // CollateralTracker shares, net of crystallized premium and payouts
+        int256 sharesWeth;
+        int256 claimableUsdc;
+        int256 claimableWeth;
+    }
+
+    struct BucketView {
+        int24 strike;
+        BucketStatus status;
+        uint8 slotMask;
+        uint128[4] legSize;
+        uint128 totalNotional;
+        uint128[3] groupNotional;
+        int256[2] accPremium; // [USDC, WETH] shares per 1e18 notional
+        int256[2] accPayout;
+        uint32 successorTrailing;
+        uint32 successorFixed;
+    }
+
+    // ------------------------------------------------------------------ events
+
+    event ProtectedBuy(
+        uint256 indexed positionId,
+        address indexed owner,
+        uint256 usdcIn,
+        uint256 ethOut,
+        uint256 reserveEth,
+        uint256 reserveUsdc,
+        uint256 notional,
+        uint32 indexed bucketId,
+        int24 strikeTick,
+        uint16 coverageBps
+    );
+    event Unwound(uint256 indexed positionId, uint128 amount, UnwindMode mode, uint256 ethOut, uint256 usdcOut);
+    event ToppedUp(uint256 indexed positionId, uint256 amount);
+    event Claimed(uint256 indexed positionId, uint256 eth, uint256 usdc);
+    event UserLiquidated(
+        uint256 indexed positionId,
+        address indexed liquidator,
+        uint256 ethReturned,
+        uint256 usdcReturned,
+        uint256 bounty
+    );
+    event Reconciled(uint256[] removedTokenIds, int256 payoutUsdcShares, int256 payoutWethShares);
+    event Rehedged(uint32 indexed oldBucketId, uint32 indexed newBucketId, uint256 notional, int24 newStrikeTick);
+    event Consolidated(uint32 indexed bucketId, uint128 newSize);
+    event BucketStatusChanged(uint32 indexed bucketId, BucketStatus status);
+    event RehedgeModeSet(uint256 indexed positionId, RehedgeMode mode);
+    event ParamsUpdated(Params params);
+    event SwapAdapterUpdated(address adapter);
+    event EntriesPauseSet(bool paused);
+    event OwnerUpdated(address owner);
+    event GuardianUpdated(address guardian);
+
+    // ------------------------------------------------------------------ errors
+
+    error GridFull();
+    error BucketBusy();
+    error InsufficientCoverage();
+    error ReserveOutOfBounds();
+    error FloorOutOfBounds();
+    error StrikeInRange();
+    error HealthLow();
+    error NotPositionOwner();
+    error StaleDeadline();
+    error SlippageExceeded();
+    error RehedgeRateLimited();
+    error NotLiquidatable();
+    error EntriesPaused();
+    error Unauthorized();
+    error InvalidParams();
+    error InvalidAmount();
+    error NothingToDo();
+    error NotHedgeable();
+    error EthTransferFailed();
+    error NotDelegated();
+}
+
+/// @title Protected Buy Router: external interface
+/// @dev The router serves some of these functions itself and forwards the rest to its modules (same storage).
+interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
+    // ------------------------------------------------------------------ user functions
+
+    function protectedBuy(BuyParams calldata p) external returns (uint256 positionId);
+
+    function topUp(uint256 positionId) external payable;
+
+    function unwind(UnwindParams calldata p) external payable returns (uint256 ethOut, uint256 usdcOut);
+
+    function claim(uint256 positionId) external returns (uint256 eth, uint256 usdc);
+
+    function setRehedgeMode(uint256 positionId, RehedgeMode mode) external;
+
+    // ------------------------------------------------------------------ keeper functions
+
+    function reconcile() external;
+
+    function rehedge(uint32 bucketId) external returns (uint32 newBucketId);
+
+    function consolidate(uint32 bucketId) external;
+
+    function checkpoint(uint32 bucketId) external;
+
+    function liquidateUser(uint256 positionId) external;
+
+    function pokeOracle() external;
+
+    // ------------------------------------------------------------------ views
+
+    function getPosition(uint256 positionId) external view returns (PositionView memory);
+
+    function getBucket(uint32 bucketId) external view returns (BucketView memory);
+
+    function positionList() external view returns (uint256[] memory);
+
+    function positionEquityEth(uint256 positionId) external view returns (int256 equity, uint256 maintenance);
+
+    function accountHealthBps() external view returns (uint256);
+
+    /// @notice A position's claim in CollateralTracker shares, including accruals since its last crystallization.
+    function positionClaimShares(uint256 positionId) external view returns (int256 usdc, int256 weth);
+
+    function params() external view returns (Params memory);
+
+    function bucketCount() external view returns (uint256);
+
+    function insurance(uint256 index) external view returns (int256);
+
+    function ownerOf(uint256 positionId) external view returns (address);
+
+    // ------------------------------------------------------------------ admin
+
+    function setParams(Params calldata p) external;
+
+    function setSwapAdapter(address adapter) external;
+
+    function setOwner(address newOwner) external;
+
+    function setGuardian(address newGuardian) external;
+
+    function setEntriesPaused(bool paused) external;
+}

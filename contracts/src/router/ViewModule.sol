@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
+import {TokenId} from "panoptic/types/TokenId.sol";
+import {IPanopticPool} from "../interfaces/IPanoptic.sol";
+import {IWETH} from "../interfaces/IWETH.sol";
+import {RouterBase} from "./RouterBase.sol";
+
+/// @title ViewModule
+/// @notice Read-only views of the Protected Buy Router (positions, buckets, health, parameters).
+/// @dev Runs only through the router's delegatecall, on the router's storage.
+contract ViewModule is RouterBase {
+    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule)
+        RouterBase(panopticPool, permit2, weth, keeperModule)
+    {}
+
+    function params() external view onlyDelegated returns (Params memory) {
+        return _params;
+    }
+
+    function bucketCount() external view onlyDelegated returns (uint256) {
+        return _buckets.length - 1;
+    }
+
+    function getPosition(uint256 positionId) external view onlyDelegated returns (PositionView memory v) {
+        Position storage pos = _positions[positionId];
+        v = PositionView({
+            owner: ownerOf[positionId],
+            bucketId: pos.bucketId,
+            legIndex: pos.legIndex,
+            mode: pos.mode,
+            floorBps: pos.floorBps,
+            notional: pos.notional,
+            sharesUsdc: pos.shares[U],
+            sharesWeth: pos.shares[E],
+            claimableUsdc: pos.claimable[U],
+            claimableWeth: pos.claimable[E]
+        });
+    }
+
+    function getBucket(uint32 bucketId) external view onlyDelegated returns (BucketView memory v) {
+        Bucket storage b = _buckets[bucketId];
+        v = BucketView({
+            strike: b.strike,
+            status: b.status,
+            slotMask: b.slotMask,
+            legSize: b.legSize,
+            totalNotional: b.totalNotional,
+            groupNotional: b.groupNotional,
+            accPremium: b.accPremium,
+            accPayout: b.accPayout,
+            successorTrailing: b.successorTrailing,
+            successorFixed: b.successorFixed
+        });
+    }
+
+    function positionList() external view onlyDelegated returns (uint256[] memory ids) {
+        TokenId[] memory list = _positionList;
+        assembly ("memory-safe") {
+            ids := list
+        }
+    }
+
+    function accountHealthBps() external view onlyDelegated returns (uint256) {
+        return _accountHealthBps();
+    }
+
+    function positionEquityEth(uint256 positionId)
+        external
+        view
+        onlyDelegated
+        returns (int256 equity, uint256 maintenance)
+    {
+        return _equity(positionId);
+    }
+
+    function positionClaimShares(uint256 positionId) external view onlyDelegated returns (int256 usdc, int256 weth) {
+        int256[2] memory net = _netShares(positionId);
+        return (net[U], net[E]);
+    }
+}

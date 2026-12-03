@@ -1,0 +1,22 @@
+{
+  "name": "protected-buy",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm build:contracts && pnpm codegen && pnpm --filter frontend build",
+    "build:contracts": "cd contracts && forge build",
+    "test": "pnpm test:contracts && pnpm --filter frontend test",
+    "test:contracts": "cd contracts && forge test",
+    "test:fork": "cd contracts && forge test --match-path 'test/fork/**' -vv",
+    "fmt": "cd contracts && forge fmt && cd .. && pnpm --filter frontend fmt",
+    "fmt:check": "cd contracts && forge fmt --check",
+    "codegen": "pnpm --filter frontend codegen",
+    "anvil": "anvil",
+    "anvil:fork": "anvil --fork-url \"$MAINNET_RPC_URL\" --chain-id 31337",
+    "dev": "pnpm --filter frontend dev"
+  }
+}
