@@ -1,9 +1,9 @@
 // Local development on an anvil mainnet fork (`pnpm anvil:fork` must be running):
 //  1. clears code on anvil's unlocked accounts and on DEV_USER. Anvil's well-known test accounts carry EIP-7702
 //     delegations on mainnet (sweepers that forward incoming ETH), which a fork inherits.
-//  2. gives DEV_USER 100 ETH (if set), then runs contracts/script/DevSetup.s.sol: deploys the router, sells puts on
-//     the router's grid and sends DEV_USER 50,000 USDC.
-//  3. writes VITE_CHAIN_ID / VITE_ROUTER_ADDRESS to frontend/.env.local.
+//  2. gives DEV_USER 100 ETH (if set), then runs contracts/script/DevSetup.s.sol: deploys the factory with three
+//     markets (USDC/WETH, WBTC/USDC, WBTC/WETH), sells puts on each router's grid and sends DEV_USER 50,000 USDC.
+//  3. writes VITE_CHAIN_ID / VITE_FACTORY_ADDRESS to frontend/.env.local.
 // Usage: pnpm dev:setup                  (dev user = anvil account #1)
 //        DEV_USER=0xYourWallet pnpm dev:setup
 import { execFileSync } from 'node:child_process'

@@ -25,8 +25,8 @@ abstract contract RouterForkBase is Test {
     IERC20 internal constant USDC = IERC20(M.USDC);
     IERC20 internal constant WETH = IERC20(M.WETH);
     IUniswapV3Pool internal constant V3 = IUniswapV3Pool(M.V3_USDC_WETH_500);
-    ICollateralTracker internal constant CT_USDC = ICollateralTracker(M.PANOPTIC_CT_USDC);
-    ICollateralTracker internal constant CT_WETH = ICollateralTracker(M.PANOPTIC_CT_WETH);
+    ICollateralTracker internal constant CT_QUOTE = ICollateralTracker(M.PANOPTIC_CT_USDC);
+    ICollateralTracker internal constant CT_ASSET = ICollateralTracker(M.PANOPTIC_CT_WETH);
     int24 internal constant MAX_LIMIT = 887_272;
 
     IProtectedBuyRouter internal router;
@@ -60,14 +60,14 @@ abstract contract RouterForkBase is Test {
         }
 
         params = DeployLib.defaultParams();
-        dep = DeployLib.deployMainnet(timelock, guardian, params);
+        dep = DeployLib.deployMainnet(address(this), timelock, guardian, params);
         router = IProtectedBuyRouter(address(dep.router));
 
         // seller collateral for selling puts on the router's grid
         deal(address(USDC), seller, 5_000_000e6);
         vm.startPrank(seller);
-        USDC.approve(address(CT_USDC), type(uint256).max);
-        CT_USDC.deposit(5_000_000e6, seller);
+        USDC.approve(address(CT_QUOTE), type(uint256).max);
+        CT_QUOTE.deposit(5_000_000e6, seller);
         vm.stopPrank();
 
         vm.label(address(router), "router");
@@ -104,13 +104,13 @@ abstract contract RouterForkBase is Test {
     }
 
     function _buyParams(
-        uint256 usdcIn,
+        uint256 quoteIn,
         uint16 floorBps,
         uint16 minCoverageBps,
         IProtectedBuyRouterTypes.RehedgeMode mode
     ) internal view returns (IProtectedBuyRouterTypes.BuyParams memory p) {
-        p.usdcIn = usdcIn;
-        p.minEthOut = 0;
+        p.quoteIn = quoteIn;
+        p.minAssetOut = 0;
         p.reserveBps = 500;
         p.floorBps = floorBps;
         p.minCoverageBps = minCoverageBps;
@@ -119,21 +119,21 @@ abstract contract RouterForkBase is Test {
         p.deadline = vm.getBlockTimestamp() + 1 hours;
     }
 
-    function _buy(address user, uint256 usdcIn) internal returns (uint256 id) {
-        return _buy(user, usdcIn, 9000, 5000, IProtectedBuyRouterTypes.RehedgeMode.TRAILING_PCT);
+    function _buy(address user, uint256 quoteIn) internal returns (uint256 id) {
+        return _buy(user, quoteIn, 9000, 5000, IProtectedBuyRouterTypes.RehedgeMode.TRAILING_PCT);
     }
 
     function _buy(
         address user,
-        uint256 usdcIn,
+        uint256 quoteIn,
         uint16 floorBps,
         uint16 minCov,
         IProtectedBuyRouterTypes.RehedgeMode mode
     ) internal returns (uint256 id) {
-        deal(address(USDC), user, usdcIn);
+        deal(address(USDC), user, quoteIn);
         vm.startPrank(user);
-        USDC.approve(address(router), usdcIn);
-        id = router.protectedBuy(_buyParams(usdcIn, floorBps, minCov, mode));
+        USDC.approve(address(router), quoteIn);
+        id = router.protectedBuy(_buyParams(quoteIn, floorBps, minCov, mode));
         vm.stopPrank();
     }
 
@@ -218,11 +218,11 @@ abstract contract RouterForkBase is Test {
             }
             (, LeftRightUnsigned owed,,,) = PP.getFullPositionsData(address(router), true, list);
             (uint256 fee) = _premiumFee();
-            expected[0] += int256(CT_USDC.convertToShares((uint256(owed.rightSlot()) * (10_000 + fee)) / 10_000));
-            expected[1] += int256(CT_WETH.convertToShares((uint256(owed.leftSlot()) * (10_000 + fee)) / 10_000));
+            expected[0] += int256(CT_QUOTE.convertToShares((uint256(owed.rightSlot()) * (10_000 + fee)) / 10_000));
+            expected[1] += int256(CT_ASSET.convertToShares((uint256(owed.leftSlot()) * (10_000 + fee)) / 10_000));
         }
-        int256 held0 = int256(CT_USDC.balanceOf(address(router)));
-        int256 held1 = int256(CT_WETH.balanceOf(address(router)));
+        int256 held0 = int256(CT_QUOTE.balanceOf(address(router)));
+        int256 held1 = int256(CT_ASSET.balanceOf(address(router)));
         // tolerance: share/asset rounding on each conversion (a few shares per operation)
         // Tolerance: conversion rounding, plus a small surplus because premium is accrued at the current tick while
         // Panoptic settles burns at the last on-chain accumulator (users are charged a hair more, never less).

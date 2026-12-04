@@ -1,43 +1,44 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
-import {IUniswapV3Pool} from "univ3-core/interfaces/IUniswapV3Pool.sol";
 
+import {ProtectedBuyFactory} from "src/ProtectedBuyFactory.sol";
 import {ProtectedBuyRouter} from "src/ProtectedBuyRouter.sol";
 import {UserModule} from "src/router/UserModule.sol";
 import {KeeperModule} from "src/router/KeeperModule.sol";
 import {ViewModule} from "src/router/ViewModule.sol";
-import {SwapAdapterV3Direct} from "src/adapters/SwapAdapterV3Direct.sol";
 import {IProtectedBuyRouterTypes} from "src/interfaces/IProtectedBuyRouter.sol";
 import {IPanopticPool} from "src/interfaces/IPanoptic.sol";
+import {ISwapAdapter} from "src/interfaces/ISwapAdapter.sol";
 import {IWETH} from "src/interfaces/IWETH.sol";
 import {MainnetAddresses as M} from "src/libraries/MainnetAddresses.sol";
 
-/// @notice Shared deployment logic for the deploy scripts and the fork tests.
+/// @notice Shared deployment logic for the deploy scripts and the fork tests: the factory, and markets built through
+/// it. @dev Under vm.startBroadcast every external call below is its own transaction, sent by the broadcaster, which
+/// must
+///      own the factory while it adds markets (hand ownership to the timelock afterwards with `setOwner`).
 library DeployLib {
+    /// @notice Bounty cap for markets whose asset is WETH.
+    uint96 internal constant WETH_MAX_BOUNTY = 0.05 ether;
+
     struct Deployment {
+        ProtectedBuyFactory factory;
+        bytes32 key;
         ProtectedBuyRouter router;
-        SwapAdapterV3Direct adapter;
+        ISwapAdapter adapter;
         address userModule;
         address keeperModule;
         address viewModule;
     }
 
-    /// @notice Where the router trades: the Panoptic market and the Uniswap v3 pool it is built on.
-    struct Venue {
-        IPanopticPool panopticPool;
-        IUniswapV3Pool swapPool;
-        ISignatureTransfer permit2;
-        IWETH weth;
-    }
-
-    /// @notice Spec §3 defaults.
+    /// @notice Spec §3 defaults, with bounties in WETH. Other assets need their own bounty amounts.
     function defaultParams() internal pure returns (IProtectedBuyRouterTypes.Params memory) {
         return IProtectedBuyRouterTypes.Params({
             minReserveBps: 200,
             maxReserveBps: 2000,
-            usdcReserveShareBps: 5000,
+            quoteReserveShareBps: 5000,
             insuranceFeeBps: 5,
             maintenanceBps: 150,
             minHealthBps: 15_000,
@@ -51,42 +52,64 @@ library DeployLib {
         });
     }
 
-    function mainnetVenue() internal pure returns (Venue memory) {
-        return Venue({
-            panopticPool: IPanopticPool(M.PANOPTIC_POOL_USDC_WETH),
-            swapPool: IUniswapV3Pool(M.V3_USDC_WETH_500),
-            permit2: ISignatureTransfer(M.PERMIT2),
-            weth: IWETH(M.WETH)
-        });
+    /// @notice keccak256 of the creation code the factory accepts, in stage order.
+    function codeHashes() internal pure returns (bytes32[4] memory h) {
+        h[0] = keccak256(type(KeeperModule).creationCode);
+        h[1] = keccak256(type(UserModule).creationCode);
+        h[2] = keccak256(type(ViewModule).creationCode);
+        h[3] = keccak256(type(ProtectedBuyRouter).creationCode);
     }
 
-    function deployMainnet(address owner, address guardian, IProtectedBuyRouterTypes.Params memory params)
+    function deployFactory(address owner, ISignatureTransfer permit2, IWETH weth)
         internal
-        returns (Deployment memory)
+        returns (ProtectedBuyFactory)
     {
-        return deploy(mainnetVenue(), owner, guardian, params);
+        return new ProtectedBuyFactory(owner, permit2, weth, codeHashes());
     }
 
-    /// @notice Deploy the swap adapter, the three modules and the router for `venue`.
-    function deploy(Venue memory venue, address owner, address guardian, IProtectedBuyRouterTypes.Params memory params)
+    function config(address owner, address guardian, IProtectedBuyRouterTypes.Params memory params, uint96 maxBounty)
         internal
-        returns (Deployment memory d)
+        pure
+        returns (ProtectedBuyFactory.Config memory)
     {
-        d.adapter = new SwapAdapterV3Direct(venue.swapPool);
-        d.keeperModule = address(new KeeperModule(venue.panopticPool, venue.permit2, venue.weth));
-        d.userModule = address(new UserModule(venue.panopticPool, venue.permit2, venue.weth, d.keeperModule));
-        d.viewModule = address(new ViewModule(venue.panopticPool, venue.permit2, venue.weth, d.keeperModule));
-        d.router = new ProtectedBuyRouter(
-            venue.panopticPool,
-            d.adapter,
-            venue.permit2,
-            venue.weth,
-            owner,
-            guardian,
-            params,
-            d.userModule,
-            d.keeperModule,
-            d.viewModule
+        return ProtectedBuyFactory.Config({owner: owner, guardian: guardian, params: params, maxBounty: maxBounty});
+    }
+
+    /// @notice Create a market on `factory` and deploy its four contracts (five transactions). The caller must own the
+    ///         factory.
+    function addMarket(
+        ProtectedBuyFactory factory,
+        IPanopticPool panopticPool,
+        IERC20 asset,
+        ProtectedBuyFactory.Config memory c
+    ) internal returns (Deployment memory d) {
+        d.factory = factory;
+        d.key = factory.createMarket(panopticPool, asset, c);
+        factory.deployNext(d.key, type(KeeperModule).creationCode);
+        factory.deployNext(d.key, type(UserModule).creationCode);
+        factory.deployNext(d.key, type(ViewModule).creationCode);
+        factory.deployNext(d.key, type(ProtectedBuyRouter).creationCode);
+        ProtectedBuyFactory.Market memory m = factory.getMarket(d.key);
+        d.router = ProtectedBuyRouter(payable(m.router));
+        d.adapter = m.adapter;
+        d.userModule = m.userModule;
+        d.keeperModule = m.keeperModule;
+        d.viewModule = m.viewModule;
+    }
+
+    /// @notice A new factory owned by `deployer`, with the mainnet USDC/WETH market (asset WETH).
+    function deployMainnet(
+        address deployer,
+        address owner,
+        address guardian,
+        IProtectedBuyRouterTypes.Params memory params
+    ) internal returns (Deployment memory) {
+        ProtectedBuyFactory f = deployFactory(deployer, ISignatureTransfer(M.PERMIT2), IWETH(M.WETH));
+        return addMarket(
+            f,
+            IPanopticPool(M.PANOPTIC_POOL_USDC_WETH),
+            IERC20(M.WETH),
+            config(owner, guardian, params, WETH_MAX_BOUNTY)
         );
     }
 }

@@ -6,8 +6,8 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 /// @title AccountingLib
 /// @notice Signed per-notional accumulator math.
-/// @dev Bucket accumulators hold CollateralTracker shares per unit of ETH notional, scaled by 1e18. A position's claim
-///      on a bucket is `notional * (acc - snapshot) / 1e18`.
+/// @dev Bucket accumulators hold CollateralTracker shares per unit of asset notional, scaled by 1e18. A position's
+/// claim on a bucket is `notional * (acc - snapshot) / 1e18`.
 library AccountingLib {
     uint256 internal constant SCALE = 1e18;
 

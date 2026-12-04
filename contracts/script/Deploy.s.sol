@@ -20,9 +20,12 @@ contract Deploy is Script {
         roles[0] = multisig;
         // admin = address(0): the timelock administers itself; role changes go through the delay too
         timelock = new TimelockController(TIMELOCK_DELAY, roles, roles, address(0));
-        d = DeployLib.deployMainnet(address(timelock), guardian, DeployLib.defaultParams());
+        // the broadcaster owns the factory while it adds the first market, then hands it to the timelock
+        d = DeployLib.deployMainnet(msg.sender, address(timelock), guardian, DeployLib.defaultParams());
+        d.factory.setOwner(address(timelock));
         vm.stopBroadcast();
 
+        console2.log("ProtectedBuyFactory", address(d.factory));
         console2.log("TimelockController", address(timelock));
         console2.log("ProtectedBuyRouter", address(d.router));
         console2.log("UserModule", d.userModule);

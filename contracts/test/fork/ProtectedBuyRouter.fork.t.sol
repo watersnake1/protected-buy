@@ -31,11 +31,11 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
         // the put covers ALL the ETH bought (including the ETH reserve); the user gets it minus the reserve
         uint256 received = alice.balance - ethBefore;
         assertApproxEqRel(received, (uint256(p.notional) * 9750) / 10_000, 0.001e18, "spot ETH = 97.5% of ETH out");
-        assertGt(p.sharesUsdc, 0);
-        assertGt(p.sharesWeth, 0);
+        assertGt(p.sharesQuote, 0);
+        assertGt(p.sharesAsset, 0);
         console2.log("ETH out (notional)", p.notional);
         console2.log("health bps", router.accountHealthBps());
-        (int256 eq, uint256 maint) = router.positionEquityEth(id);
+        (int256 eq, uint256 maint) = router.positionEquityAsset(id);
         console2.log("equity / maintenance (wei)", uint256(eq), maint);
         assertGt(eq, int256(maint));
         _assertAccounting(_ids(id));
@@ -150,7 +150,7 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
         _assertAccounting(_ids(id));
         T.PositionView memory p1 = router.getPosition(id);
         (int256 u1, int256 e1) = router.positionClaimShares(id);
-        assertTrue(u1 < p0.sharesUsdc || e1 < p0.sharesWeth, "premium charged");
+        assertTrue(u1 < p0.sharesQuote || e1 < p0.sharesAsset, "premium charged");
         p1;
 
         uint256 ethBefore = alice.balance;
@@ -211,6 +211,8 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
         _sellPuts(strike, 100 ether);
         uint256 id = _buy(alice, 20_000e6);
         uint128 n = router.getPosition(id).notional;
+        // TRAILING_PCT re-hedges at the oracle tick plus the bucket's strike offset (strike - tick at creation)
+        int24 floorOffset = router.getBucket(1).strike - _tick();
 
         // ETH crashes far below the range; a third party force-exercises the router's put
         _moveTickTo(strike + 480 + 1500);
@@ -220,10 +222,10 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
         deal(address(USDC), exercisor, 100_000e6);
         deal(address(WETH), exercisor, 100 ether);
         vm.startPrank(exercisor);
-        USDC.approve(address(CT_USDC), type(uint256).max);
-        WETH.approve(address(CT_WETH), type(uint256).max);
-        CT_USDC.deposit(100_000e6, exercisor);
-        CT_WETH.deposit(100 ether, exercisor);
+        USDC.approve(address(CT_QUOTE), type(uint256).max);
+        WETH.approve(address(CT_ASSET), type(uint256).max);
+        CT_QUOTE.deposit(100_000e6, exercisor);
+        CT_ASSET.deposit(100 ether, exercisor);
         uint256[] memory raw = router.positionList();
         TokenId[] memory list = new TokenId[](raw.length);
         for (uint256 i; i < raw.length; i++) {
@@ -256,10 +258,10 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
         assertEq(router.positionList().length, 0);
         _assertAccounting(_ids(id));
 
-        // rehedge at 90% of the new price; a seller provides that chunk
-        int24 newStrike = _targetStrike(9000);
-        _sellPuts(newStrike, 100 ether);
+        // rehedge at the same distance below the new oracle price; a seller provides that chunk
         _settleOracle();
+        int24 newStrike = BucketLib.snap(PP.getTWAP() + floorOffset, params.gridSpacing);
+        _sellPuts(newStrike, 100 ether);
         vm.prank(keeper);
         uint32 nb = router.rehedge(1);
         assertEq(uint8(router.getBucket(1).status), uint8(T.BucketStatus.MIGRATED));
@@ -364,7 +366,7 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
         router.setParams(p);
         // modules refuse direct calls
         vm.expectRevert(T.NotDelegated.selector);
-        IProtectedBuyRouter(dep.userModule).topUp{value: 1}(1);
+        IProtectedBuyRouter(dep.userModule).topUp{value: 1}(1, 1);
         vm.expectRevert(T.NotDelegated.selector);
         IProtectedBuyRouter(dep.keeperModule).checkpoint(1);
     }
@@ -377,10 +379,10 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
         deal(address(USDC), exercisor, 100_000e6);
         deal(address(WETH), exercisor, 100 ether);
         vm.startPrank(exercisor);
-        USDC.approve(address(CT_USDC), type(uint256).max);
-        WETH.approve(address(CT_WETH), type(uint256).max);
-        CT_USDC.deposit(100_000e6, exercisor);
-        CT_WETH.deposit(100 ether, exercisor);
+        USDC.approve(address(CT_QUOTE), type(uint256).max);
+        WETH.approve(address(CT_ASSET), type(uint256).max);
+        CT_QUOTE.deposit(100_000e6, exercisor);
+        CT_ASSET.deposit(100 ether, exercisor);
         (bool ok,) = address(PP)
             .call(
                 abi.encodeWithSignature(
@@ -397,14 +399,14 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
     }
 
     function _ethToUsdcAt(uint256 eth, int24 tick) internal pure returns (uint256) {
-        return BucketLibView.ethToUsdc(eth, tick);
+        return BucketLibView.assetToQuote(eth, tick);
     }
 }
 
 import {BucketLib} from "src/libraries/BucketLib.sol";
 
 library BucketLibView {
-    function ethToUsdc(uint256 eth, int24 tick) internal pure returns (uint256) {
-        return BucketLib.ethToUsdc(eth, tick, false);
+    function assetToQuote(uint256 eth, int24 tick) internal pure returns (uint256) {
+        return BucketLib.assetToQuote(eth, tick, false);
     }
 }

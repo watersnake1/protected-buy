@@ -19,16 +19,17 @@ contract UserModule is RouterBase {
     using SafeCast for uint256;
     using SafeCast for int256;
 
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule)
-        RouterBase(panopticPool, permit2, weth, keeperModule)
+    constructor(IPanopticPool panopticPool, IERC20 asset, ISignatureTransfer permit2, IWETH weth, address keeperModule)
+        RouterBase(panopticPool, asset, permit2, weth, keeperModule)
     {}
 
-    function topUp(uint256 positionId) external payable onlyDelegated nonReentrant {
-        if (msg.value == 0 || _positions[positionId].notional == 0) revert InvalidAmount();
-        WETH.deposit{value: msg.value}();
-        _positions[positionId].shares[E] += CT_WETH.deposit(msg.value, address(this)).toInt256();
+    /// @notice Add `amount` of the asset to a position's reserve: sent as ETH when the asset is WETH, else approved.
+    function topUp(uint256 positionId, uint256 amount) external payable onlyDelegated nonReentrant {
+        if (amount == 0 || _positions[positionId].notional == 0) revert InvalidAmount();
+        _pull(ASSET, amount);
+        _positions[positionId].shares[A] += CT_ASSET.deposit(amount, address(this)).toInt256();
         _snapshot();
-        emit ToppedUp(positionId, msg.value);
+        emit ToppedUp(positionId, amount);
     }
 
     function unwind(UnwindParams calldata p)
@@ -36,61 +37,62 @@ contract UserModule is RouterBase {
         payable
         onlyDelegated
         nonReentrant
-        returns (uint256 ethOut, uint256 usdcOut)
+        returns (uint256 assetOut, uint256 quoteOut)
     {
         if (block.timestamp > p.deadline) revert StaleDeadline();
         _onlyHolder(p.positionId);
-        if (p.mode == UnwindMode.SELL_AND_CLOSE ? msg.value != p.amount : msg.value != 0) revert InvalidAmount();
+        if (p.mode != UnwindMode.SELL_AND_CLOSE && msg.value != 0) revert InvalidAmount();
         _reconcileIfNeeded();
 
-        // SELL_AND_CLOSE: the holder's ETH goes into collateral first. If Panoptic settles the burn physically (safe
-        // mode disables the in-the-money swap after sharp moves), the put is exercised against it at the strike.
+        // SELL_AND_CLOSE: the holder's asset (`amount` of it, as ETH when the asset is WETH, else approved) goes into
+        // collateral first. If Panoptic settles the burn physically (safe mode disables the in-the-money swap after
+        // sharp moves), the put is exercised against it at the strike.
         int256 delivered;
         if (p.mode == UnwindMode.SELL_AND_CLOSE) {
-            WETH.deposit{value: msg.value}();
-            delivered = CT_WETH.deposit(msg.value, address(this)).toInt256();
+            _pull(ASSET, p.amount);
+            delivered = CT_ASSET.deposit(p.amount, address(this)).toInt256();
         }
 
-        (int256 sU, int256 sE) = _exit(p.positionId, p.amount, p.limits);
-        (usdcOut, ethOut) = _payout(sU, sE + delivered);
+        (int256 sQ, int256 sA) = _exit(p.positionId, p.amount, p.limits);
+        (quoteOut, assetOut) = _payout(sQ, sA + delivered);
 
         if (p.mode == UnwindMode.SELL_AND_CLOSE) {
-            // close fully into USDC
-            if (ethOut > 0) usdcOut += _swap(address(WETH), address(USDC), ethOut, 0);
-            ethOut = 0;
-            if (usdcOut < p.minUsdcOut) revert SlippageExceeded();
+            // close fully into quote
+            if (assetOut > 0) quoteOut += _swap(address(ASSET), address(QUOTE), assetOut, 0);
+            assetOut = 0;
+            if (quoteOut < p.minQuoteOut) revert SlippageExceeded();
         }
         _snapshot();
 
-        if (usdcOut > 0) USDC.safeTransfer(msg.sender, usdcOut);
-        _sendEth(msg.sender, ethOut);
-        emit Unwound(p.positionId, p.amount, p.mode, ethOut, usdcOut);
+        _send(QUOTE, msg.sender, quoteOut);
+        _send(ASSET, msg.sender, assetOut);
+        emit Unwound(p.positionId, p.amount, p.mode, assetOut, quoteOut);
     }
 
-    function claim(uint256 positionId) external onlyDelegated nonReentrant returns (uint256 eth, uint256 usdc) {
+    function claim(uint256 positionId) external onlyDelegated nonReentrant returns (uint256 asset, uint256 quote) {
         _onlyHolder(positionId);
         _reconcileIfNeeded();
         _sync(positionId);
         Position storage pos = _positions[positionId];
 
-        int256 cU = _min(pos.claimable[U], pos.shares[U]);
-        int256 cE = _min(pos.claimable[E], pos.shares[E]);
-        if (cU < 0) cU = 0;
-        if (cE < 0) cE = 0;
-        if (cU == 0 && cE == 0) revert NothingToDo();
+        int256 cQ = _min(pos.claimable[Q], pos.shares[Q]);
+        int256 cA = _min(pos.claimable[A], pos.shares[A]);
+        if (cQ < 0) cQ = 0;
+        if (cA < 0) cA = 0;
+        if (cQ == 0 && cA == 0) revert NothingToDo();
 
-        pos.shares[U] -= cU;
-        pos.shares[E] -= cE;
-        pos.claimable[U] -= cU;
-        pos.claimable[E] -= cE;
+        pos.shares[Q] -= cQ;
+        pos.shares[A] -= cA;
+        pos.claimable[Q] -= cQ;
+        pos.claimable[A] -= cA;
         (int256 equity, uint256 maintenance) = _equity(positionId);
         if (equity < maintenance.toInt256()) revert HealthLow();
 
-        (usdc, eth) = _payout(cU, cE);
+        (quote, asset) = _payout(cQ, cA);
         _snapshot();
-        if (usdc > 0) USDC.safeTransfer(msg.sender, usdc);
-        _sendEth(msg.sender, eth);
-        emit Claimed(positionId, eth, usdc);
+        _send(QUOTE, msg.sender, quote);
+        _send(ASSET, msg.sender, asset);
+        emit Claimed(positionId, asset, quote);
     }
 
     function setRehedgeMode(uint256 positionId, RehedgeMode mode) external onlyDelegated nonReentrant {
@@ -115,13 +117,14 @@ contract UserModule is RouterBase {
         Params memory P = _params;
 
         address holder = ownerOf[positionId];
-        (int256 sU, int256 sE) = _exit(positionId, _positions[positionId].notional, _keeperLimits(P, false));
-        (uint256 usdcOut, uint256 ethOut) = _payout(sU, sE);
+        (int256 sQ, int256 sA) = _exit(positionId, _positions[positionId].notional, _keeperLimits(P, false));
+        (uint256 quoteOut, uint256 assetOut) = _payout(sQ, sA);
         uint256 bounty = _payBounty(msg.sender, P.liquidationBounty);
         _snapshot();
 
-        if (usdcOut > 0) USDC.safeTransfer(holder, usdcOut);
-        if (ethOut > 0) IERC20(address(WETH)).safeTransfer(holder, ethOut); // WETH: never blocked by a holder's receive
-        emit UserLiquidated(positionId, msg.sender, ethOut, usdcOut, bounty);
+        if (quoteOut > 0) QUOTE.safeTransfer(holder, quoteOut);
+        if (assetOut > 0) ASSET.safeTransfer(holder, assetOut); // ERC-20 (WETH, not ETH): never blocked by a receive
+        // hook
+        emit UserLiquidated(positionId, msg.sender, assetOut, quoteOut, bounty);
     }
 }

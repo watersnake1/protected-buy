@@ -83,18 +83,18 @@ contract BucketLibTest is Test {
 
     function test_conversions() public pure {
         // tick 202_658 on USDC/WETH ≈ 1,585 USDC per ETH
-        uint256 usdc = BucketLib.ethToUsdc(1 ether, 202_658, false);
+        uint256 usdc = BucketLib.assetToQuote(1 ether, 202_658, false);
         assertApproxEqRel(usdc, 1585e6, 0.01e18);
-        uint256 eth = BucketLib.usdcToEth(usdc, 202_658, false);
+        uint256 eth = BucketLib.quoteToAsset(usdc, 202_658, false);
         assertApproxEqRel(eth, 1 ether, 1e12);
     }
 
     function test_intrinsicUsdc() public pure {
         // strike 1,054 ticks above spot (≈ 90% of price): no intrinsic value
-        assertEq(BucketLib.intrinsicUsdc(10 ether, 203_712, 202_658, false), 0);
+        assertEq(BucketLib.intrinsicQuote(10 ether, 203_712, 202_658, false), 0);
         // spot crashed 1,054 ticks below the strike: ≈ 10% of 10 ETH at the strike price
-        uint256 v = BucketLib.intrinsicUsdc(10 ether, 202_658, 203_712, false);
-        uint256 atStrike = BucketLib.ethToUsdc(10 ether, 202_658, false);
+        uint256 v = BucketLib.intrinsicQuote(10 ether, 202_658, 203_712, false);
+        uint256 atStrike = BucketLib.assetToQuote(10 ether, 202_658, false);
         assertApproxEqRel(v, atStrike / 10, 0.01e18);
     }
 }

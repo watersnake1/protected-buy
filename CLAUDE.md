@@ -1,15 +1,19 @@
 # Protected Buy
 
-Design spec: `protected-buy-router-spec.md`. Where the code differs (v3 venue, two-token reserve, optionRatio slots, ...)
-the reasons are in `docs/implementation-notes.md`; keep that file current and flag new divergences rather than silently
-deviating.
+Design spec: `protected-buy-router-spec.md`. Where the code differs (v3 venue, two-token reserve, optionRatio slots,
+one router per market via a factory, ...) the reasons are in `docs/implementation-notes.md`; keep that file current
+and flag new divergences rather than silently deviating.
 
 - Monorepo: `contracts/` (Foundry) and `frontend/` (Vite/React/wagmi 3), pnpm workspace at the root.
 - Run forge commands from `contracts/`. Fork tests need `MAINNET_RPC_URL`; they skip without it.
 - Production code reaches Panoptic only through `src/interfaces/IPanoptic.sol` (Panoptic's contracts don't build under
   via-IR). Tests may import the real contracts (`panoptic/PanopticPool.sol` defines `PanopticPoolV2`).
+- One router per Panoptic market (v3 pools only), deployed in stages by `src/ProtectedBuyFactory.sol` (approved
+  creation-code hashes; `script/DeployLib.sol` does the stages). Production code says *asset* (the token bought and
+  protected, ETH on USDC/WETH) and *quote* (the token paid, USDC); tests and scripts on the real USDC/WETH market keep
+  ETH/USDC names. Native ETH is only a convenience for whichever side is WETH (`_pull`/`_send` in `RouterBase`).
 - Router storage lives only in `src/router/RouterBase.sol`; the router and its modules (User/Keeper/View) share it via
-  delegatecall. Each is ~1-2 KB under EIP-170: check `forge build --sizes` after changes.
+  delegatecall. Each is ~1-1.3 KB under EIP-170: check `forge build --sizes` after changes.
 - Tests run with `isolate = true` (Panoptic tracks price impact per transaction). In tests, use
   `vm.getBlockTimestamp()` rather than `block.timestamp` (via-IR can cache it). `makeAddr` addresses may have mainnet
   code: fork tests `vm.etch` them empty.
@@ -17,10 +21,13 @@ deviating.
   `include` list in `frontend/wagmi.config.ts`.
 - Keep `contracts/src/libraries/MainnetAddresses.sol` and `frontend/src/config/addresses.ts` in sync, and
   `frontend/src/lib/math.ts` in step with `BucketLib` (its tests share expected values with `BucketLib.t.sol`).
-- Frontend: chains 1, 11155111 and 31337 (`VITE_CHAIN_ID`). Per-chain Uniswap venue and tokens live in
-  `frontend/src/config/addresses.ts`; Panoptic's addresses are read from the router (`config/market.tsx`). The router
-  ABI is `IProtectedBuyRouter` (generated). Positions are found by scanning `ownerOf` over
-  sequential ids. `useTx` simulates (to decode reverts) and adds a 25% gas buffer: Panoptic's gas use varies with time.
+- Frontend: chains 1, 11155111 and 31337 (`VITE_CHAIN_ID`). Per-chain WETH and Uniswap quoter live in
+  `frontend/src/config/addresses.ts`. Markets come from the factory (`VITE_FACTORY_ADDRESS`; or a single
+  `VITE_ROUTER_ADDRESS`), and each market's tokens, pool and Panoptic contracts from its router (`config/market.tsx`,
+  which only renders panels once the market has loaded). Amounts and prices use the market's tokens (`lib/tokens.ts`):
+  never hardcode ETH/USDC or decimals. The ABIs are `IProtectedBuyRouter` and `ProtectedBuyFactory` (generated).
+  Positions are found by scanning `ownerOf` over sequential ids. `useTx` simulates (to decode reverts) and adds a
+  25% gas buffer: Panoptic's gas use varies with time.
 - Local dev: `pnpm anvil:fork`, then `pnpm dev:setup`, then `pnpm dev` (see README).
 - Sepolia: `pnpm deploy:sepolia` (rehearse with `--dry-run` on `pnpm anvil:fork:sepolia`). Scripts that deploy
   Panoptic must not import the router (Panoptic builds without via-IR, the router needs it). Panoptic's sources use

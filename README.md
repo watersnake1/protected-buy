@@ -1,7 +1,9 @@
 # Protected Buy
 
-Buy spot ETH with USDC and get downside protection in the same transaction. The router swaps on the Uniswap v3
-USDC/WETH 5 bps pool and opens a long put on the Panoptic V2 market on that pool, sized to cover the ETH bought.
+Buy a token and get downside protection in the same transaction. A router swaps on a Uniswap v3 pool and opens a
+long put on the Panoptic V2 market on that pool, sized to cover what was bought. The main market is ETH bought with
+USDC (the v3 USDC/WETH 5 bps pool); a factory deploys one router per Panoptic market, so other pairs (WBTC/USDC,
+WBTC/WETH, …) work the same way once someone sells puts there.
 
 - Design: [protected-buy-router-spec.md](protected-buy-router-spec.md)
 - What was built, M0 findings and differences from the spec: [docs/implementation-notes.md](docs/implementation-notes.md)
@@ -10,17 +12,19 @@ USDC/WETH 5 bps pool and opens a long put on the Panoptic V2 market on that pool
 
 ```
 contracts/          Foundry project (Solidity 0.8.26, Cancun, via-IR)
-  src/              ProtectedBuyRouter + router/ modules, adapters/, libraries/, interfaces/
+  src/              ProtectedBuyFactory, ProtectedBuyRouter + router/ modules, adapters/, libraries/, interfaces/
   test/unit/        library unit tests
-  test/fork/        mainnet-fork tests against the live Panoptic market (skip when MAINNET_RPC_URL is unset)
-  script/           Deploy.s.sol (mainnet, router behind a 48 h TimelockController), DeployLib.sol, SeedLib.sol,
+  test/fork/        mainnet-fork tests against live Panoptic markets (skip when MAINNET_RPC_URL is unset)
+  script/           Deploy.s.sol (mainnet: factory + USDC/WETH router behind a 48 h TimelockController), DeployLib.sol, SeedLib.sol,
                     DevSetup.s.sol (anvil fork), sepolia/ (Panoptic + router + seeding)
   deployments/      deployed addresses per network
   lib/              git submodules (see below)
 frontend/           Vite + React 19 + TypeScript, wagmi 3 / viem, Tailwind 4
-  src/components/   BuyPanel, PositionsPanel (unwind, optionally selling the ETH / claim / top up), PnlChart, MarketStrip, ConnectButton
+  src/components/   BuyPanel, PositionsPanel (unwind, optionally selling the asset / claim / top up), PnlChart,
+                    MarketPicker, MarketStrip, ConnectButton
+  src/config/       chains, ABIs, market.tsx (market list from the factory; the selected market's tokens and pool)
   src/hooks/        market data, buy quote, position discovery, transactions
-  src/lib/math.ts   strike and price math (mirrors contracts/src/libraries/BucketLib.sol)
+  src/lib/math.ts   strike and price math for either token order (mirrors contracts/src/libraries/BucketLib.sol)
   src/generated/    typed ABIs and hooks from the Foundry build (git-ignored; `pnpm codegen`)
 scripts/            dev-setup.mjs, deploy-sepolia.mjs, write-frontend-env.mjs
 ```
@@ -43,12 +47,13 @@ The router isn't on mainnet yet, so the frontend runs against a local fork:
 
 ```sh
 pnpm anvil:fork                      # terminal 1: needs MAINNET_RPC_URL in your environment
-pnpm dev:setup                       # terminal 2: deploy the router, sell puts on its grid, fund a dev wallet
+pnpm dev:setup                       # terminal 2: deploy the factory and 3 markets, sell puts, fund a dev wallet
 pnpm dev                             # terminal 2: http://localhost:5173
 ```
 
-`dev:setup` deploys the router to the fork, sells puts on the router's strike grid (85–95% floors) so buys have
-seller liquidity, sends 50,000 USDC to the dev wallet and writes `frontend/.env.local`. The dev wallet is anvil's
+`dev:setup` deploys the factory to the fork with three markets (USDC/WETH, WBTC/USDC and WBTC/WETH; pick one in the
+header), sells puts on each router's strike grid (85–95% floors) so buys have seller liquidity, sends 50,000 USDC to
+the dev wallet and writes `frontend/.env.local`. The dev wallet is anvil's
 account #1 by default. To use your own wallet instead, run `DEV_USER=0xYourAddress pnpm dev:setup` (it also gets
 100 ETH). In your wallet, add the network *Anvil fork*: RPC `http://127.0.0.1:8545`, chain id `31337`. Restart anvil
 before re-running `dev:setup`.
@@ -142,11 +147,19 @@ Mainnet addresses live in `contracts/src/libraries/MainnetAddresses.sol`, mirror
 
 ## Deploying
 
-`script/Deploy.s.sol` deploys the swap adapter, the three modules and the router, owned by a 48-hour
-`TimelockController`. `MULTISIG` (required) is the timelock's proposer, executor and canceller; `GUARDIAN` (optional,
+`script/Deploy.s.sol` deploys the factory and, through it, the USDC/WETH market (swap adapter, three modules,
+router), owned by a 48-hour `TimelockController`; the factory is then handed to the timelock. `MULTISIG` (required) is the timelock's proposer, executor and canceller; `GUARDIAN` (optional,
 defaults to `MULTISIG`) can pause new entries. Use an encrypted keystore, not a private key in `.env`:
 
 ```sh
 cast wallet import deployer --interactive
 cd contracts && MULTISIG=0x... forge script script/Deploy.s.sol --rpc-url mainnet --account deployer --broadcast --verify
 ```
+
+### Adding a market
+
+A market is a Panoptic V2 market on a Uniswap v3 pool plus the token to protect on it. The factory owner calls
+`createMarket(panopticPool, asset, config)`; then anyone calls `deployNext(key, creationCode)` four times with the
+keeper module, user module, view module and router creation code (`DeployLib.addMarket` does all five). Choose
+`config.params` for the pool: `gridSpacing` must be a multiple of its tick spacing (60 on 0.3% pools), and the
+bounties and `maxBounty` are in the asset's units. See `docs/implementation-notes.md` §6.

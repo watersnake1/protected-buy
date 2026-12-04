@@ -1,20 +1,25 @@
 import { useState } from 'react'
 import { erc20Abi } from 'viem'
-import { useConnection, useReadContracts } from 'wagmi'
-import { MAX_SPREAD_LIMIT, MAX_TICK, ROUTER, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
+import { useBalance, useConnection, useReadContracts } from 'wagmi'
+import { MAX_SPREAD_LIMIT, MAX_TICK, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
 import { useMarketConfig } from '../config/market'
 import { draftArgs, useBuyQuote, type BuyDraft } from '../hooks/useBuyQuote'
 import { useMarket } from '../hooks/useMarket'
 import { useRouterState } from '../hooks/useRouter'
 import { useTx } from '../hooks/useTx'
-import { fmtNum, fmtPct, fmtUsd, toEth, toUsdc } from '../lib/math'
+import { fmtNum, fmtPct, toUnits } from '../lib/math'
+import { amountDigits, displaySymbol, fmtAmount, fmtValue } from '../lib/tokens'
 import { Button, Card, Field, inputClass, Notice, Row, Segmented, TxStatusLine } from './ui'
 
 const FLOORS = [8500, 8750, 9000, 9250, 9500]
 const COVERAGE = [2500, 5000, 7500, 10_000]
-const MODES = [
+const modes = (asset: string) => [
   { value: 1, label: 'Trailing', help: 'After a payout, re-open protection at the same % below the new price.' },
-  { value: 2, label: 'Fixed floor', help: 'After a payout, re-open at the same strike once ETH is back above it.' },
+  {
+    value: 2,
+    label: 'Fixed floor',
+    help: `After a payout, re-open at the same strike once ${asset} is back above it.`,
+  },
   { value: 0, label: 'None', help: 'After a payout, keep the payout and stay unprotected.' },
 ]
 
@@ -24,6 +29,10 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
   const m = useMarketConfig()
   const market = useMarket()
   const tx = useTx()
+  const asset = displaySymbol(m.asset)
+  const quote = displaySymbol(m.quote)
+  // the router takes native ETH for a WETH quote: no approval, the wallet's ETH balance
+  const payNative = m.quote.isWeth
 
   const { amount, floorBps, reservePct } = draft
   const setAmount = (amount: string) => onDraft({ ...draft, amount })
@@ -33,33 +42,39 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
   const [mode, setMode] = useState(1)
   const [slippagePct, setSlippagePct] = useState('0.5')
 
-  const { usdcIn, reserveBps } = draftArgs(draft)
+  const { quoteIn, reserveBps } = draftArgs(draft, m.quote.decimals)
   const slippageBps = Math.round(Number(slippagePct) * 100) || 0
-  const q = useBuyQuote(usdcIn, floorBps, reserveBps, params)
+  const q = useBuyQuote(quoteIn, floorBps, reserveBps, params)
 
+  const native = useBalance({ address, chainId: TARGET_CHAIN_ID, query: { enabled: payNative && !!address } })
   const wallet = useReadContracts({
     contracts: [
-      { address: m.usdc, abi: erc20Abi, functionName: 'balanceOf', args: [address!], chainId: TARGET_CHAIN_ID },
       {
-        address: m.usdc,
+        address: m.quote.address,
+        abi: erc20Abi,
+        functionName: 'balanceOf',
+        args: [address!],
+        chainId: TARGET_CHAIN_ID,
+      },
+      {
+        address: m.quote.address,
         abi: erc20Abi,
         functionName: 'allowance',
-        args: [address!, ROUTER!],
+        args: [address!, m.router],
         chainId: TARGET_CHAIN_ID,
       },
     ],
-    query: { enabled: !!address && !!ROUTER, refetchInterval: 15_000 },
+    query: { enabled: !payNative && !!address, refetchInterval: 15_000 },
   })
-  const balance = wallet.data?.[0]?.result
-  const allowance = wallet.data?.[1]?.result ?? 0n
+  const balance = payNative ? native.data?.value : wallet.data?.[0]?.result
+  const allowance = payNative ? quoteIn : (wallet.data?.[1]?.result ?? 0n)
 
   const reserveOk = params ? reserveBps >= params.minReserveBps && reserveBps <= params.maxReserveBps : true
   const problems: string[] = []
-  if (!ROUTER) problems.push('Router address not configured (VITE_ROUTER_ADDRESS).')
   if (paused) problems.push('New protected buys are paused.')
   if (!reserveOk && params)
     problems.push(`Reserve must be between ${params.minReserveBps / 100}% and ${params.maxReserveBps / 100}%.`)
-  if (balance !== undefined && usdcIn > balance) problems.push('Amount exceeds your USDC balance.')
+  if (balance !== undefined && quoteIn > balance) problems.push(`Amount exceeds your ${quote} balance.`)
   if (q.outOfTheMoney === false)
     problems.push('The current price is inside this floor’s strike range: pick a lower floor.')
   if (q.expectedCoverageBps !== undefined && q.expectedCoverageBps < minCoverageBps)
@@ -70,24 +85,24 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
     )
 
   const wrongChain = !!address && chainId !== TARGET_CHAIN_ID
-  const needsApproval = usdcIn > 0n && allowance < usdcIn
-  const ready = !!address && !wrongChain && usdcIn > 0n && q.ethOut !== undefined && problems.length === 0
+  const needsApproval = quoteIn > 0n && allowance < quoteIn
+  const ready = !!address && !wrongChain && quoteIn > 0n && q.assetOut !== undefined && problems.length === 0
 
   async function approve() {
-    await tx.send({ address: m.usdc, abi: erc20Abi, functionName: 'approve', args: [ROUTER!, usdcIn] })
+    await tx.send({ address: m.quote.address, abi: erc20Abi, functionName: 'approve', args: [m.router, quoteIn] })
   }
 
   async function buy() {
-    if (!q.ethOut) return
-    const minEthOut = (q.ethOut * BigInt(10_000 - slippageBps)) / 10_000n
+    if (!q.assetOut) return
+    const minAssetOut = (q.assetOut * BigInt(10_000 - slippageBps)) / 10_000n
     const ok = await tx.send({
-      address: ROUTER!,
+      address: m.router,
       abi: routerAbi,
       functionName: 'protectedBuy',
       args: [
         {
-          usdcIn,
-          minEthOut,
+          quoteIn,
+          minAssetOut,
           reserveBps,
           floorBps,
           minCoverageBps,
@@ -97,20 +112,25 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
           permit: '0x',
         },
       ],
+      value: payNative ? quoteIn : 0n,
     })
     if (ok) setAmount('')
   }
 
-  const ethOut = q.ethOut === undefined ? undefined : toEth(q.ethOut)
+  const assetOut = q.assetOut === undefined ? undefined : toUnits(q.assetOut, m.asset.decimals)
   return (
-    <Card title="Buy protected ETH">
+    <Card title={`Buy protected ${asset}`}>
       <div className="space-y-4">
         <Field
           label="You pay"
           hint={
             balance !== undefined && (
-              <button type="button" className="underline" onClick={() => setAmount(String(toUsdc(balance)))}>
-                Balance {fmtNum(toUsdc(balance), 2)} USDC
+              <button
+                type="button"
+                className="underline"
+                onClick={() => setAmount(String(toUnits(balance, m.quote.decimals)))}
+              >
+                Balance {fmtAmount(balance, m.quote)}
               </button>
             )
           }
@@ -123,7 +143,7 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
               onChange={(e) => setAmount(e.target.value)}
               placeholder="0"
             />
-            <span className="absolute top-2 right-3 text-sm text-neutral-500">USDC</span>
+            <span className="absolute top-2 right-3 text-sm text-neutral-500">{quote}</span>
           </div>
         </Field>
 
@@ -147,15 +167,15 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
                 <span className="absolute top-2 right-3 text-sm text-neutral-500">%</span>
               </div>
             </Field>
-            <Field label="Minimum coverage" hint="smallest share of your ETH the put may cover">
+            <Field label="Minimum coverage" hint={`smallest share of your ${asset} the put may cover`}>
               <Segmented
                 value={minCoverageBps}
                 onChange={setMinCoverageBps}
                 options={COVERAGE.map((c) => ({ value: c, label: `${c / 100}%` }))}
               />
             </Field>
-            <Field label="After a payout" hint={MODES.find((m) => m.value === mode)?.help}>
-              <Segmented value={mode} onChange={setMode} options={MODES} />
+            <Field label="After a payout" hint={modes(asset).find((o) => o.value === mode)?.help}>
+              <Segmented value={mode} onChange={setMode} options={modes(asset)} />
             </Field>
             <Field label="Slippage tolerance">
               <div className="relative">
@@ -166,38 +186,45 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
           </div>
         </details>
 
-        {usdcIn > 0n && (
+        {quoteIn > 0n && (
           <div className="rounded-lg bg-neutral-50 px-3 py-2 dark:bg-neutral-950">
-            <Row label="ETH bought" value={ethOut === undefined ? '…' : `${fmtNum(ethOut)} ETH`} />
+            <Row
+              label={`${asset} bought`}
+              value={assetOut === undefined ? '…' : `${fmtNum(assetOut, amountDigits(m.asset))} ${asset}`}
+            />
             <Row
               label="Sent to your wallet"
-              value={q.ethToWallet === undefined ? '…' : `${fmtNum(toEth(q.ethToWallet))} ETH`}
+              value={q.assetToWallet === undefined ? '…' : fmtAmount(q.assetToWallet, m.asset)}
               hint="if fully covered"
             />
             <Row
               label="Kept as margin reserve"
               value={
-                q.reserveEth === undefined
+                q.reserveAsset === undefined
                   ? '…'
-                  : `${fmtNum(toEth(q.reserveEth))} ETH + ${fmtNum(toUsdc(q.reserveUsdc), 2)} USDC`
+                  : `${fmtAmount(q.reserveAsset, m.asset)} + ${fmtAmount(q.reserveQuote, m.quote)}`
               }
             />
             <Row
               label="Protected below"
-              value={q.floorPrice ? fmtUsd(q.floorPrice) : '…'}
+              value={q.floorPrice ? fmtValue(q.floorPrice, m.quote) : '…'}
               hint={market.price && q.floorPrice ? `(${fmtPct(q.floorPrice / market.price - 1)})` : undefined}
             />
             <Row
               label="Put pays from / in full below"
               value={
                 q.rangeTopPrice && q.rangeBottomPrice
-                  ? `${fmtUsd(q.rangeTopPrice, 0)} / ${fmtUsd(q.rangeBottomPrice, 0)}`
+                  ? `${fmtValue(q.rangeTopPrice, m.quote, 0)} / ${fmtValue(q.rangeBottomPrice, m.quote, 0)}`
                   : '…'
               }
             />
             <Row
               label="Seller liquidity at this strike"
-              value={q.maxBuyEth === undefined ? '…' : `≈ ${fmtNum(q.maxBuyEth, 2)} ETH available`}
+              value={
+                q.maxBuyAsset === undefined
+                  ? '…'
+                  : `≈ ${fmtNum(q.maxBuyAsset, amountDigits(m.asset))} ${asset} available`
+              }
               hint={q.existingBucket ? '(shared bucket)' : undefined}
             />
             <Row
@@ -206,7 +233,7 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
             />
             <Row
               label="Fees"
-              value={q.feesUsd === undefined ? '…' : `≈ ${fmtUsd(q.feesUsd)}`}
+              value={q.feesQuote === undefined ? '…' : `≈ ${fmtValue(q.feesQuote, m.quote)}`}
               hint="commission + insurance"
             />
           </div>
@@ -226,17 +253,17 @@ export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: Buy
           </Button>
         ) : needsApproval ? (
           <Button className="w-full" disabled={!ready || tx.busy} onClick={approve}>
-            Approve {fmtNum(toUsdc(usdcIn), 2)} USDC
+            Approve {fmtAmount(quoteIn, m.quote)}
           </Button>
         ) : (
           <Button className="w-full" disabled={!ready || tx.busy} onClick={buy}>
-            Buy protected ETH
+            Buy protected {asset}
           </Button>
         )}
         <TxStatusLine status={tx.status} error={tx.error} hash={tx.hash} />
         <p className="text-xs text-neutral-500">
-          Premium is paid from the reserve while ETH trades inside the put’s range. Keep the reserve above maintenance
-          (top up any time) or the protection can be closed and the rest returned to you.
+          Premium is paid from the reserve while {asset} trades inside the put’s range. Keep the reserve above
+          maintenance (top up any time) or the protection can be closed and the rest returned to you.
         </p>
       </div>
     </Card>

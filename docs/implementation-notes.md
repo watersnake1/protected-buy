@@ -8,7 +8,7 @@ This note records what the M0 fork work found, where the code differs from the s
 
 ## 1. Venue: Uniswap v3, not v4
 
-The spec assumes an existing Panoptic V2 market on the Uniswap v4 ETH/USDC 5 bps pool. **There is none.** Panoptic's v4 factory (`0x…0c51d0f8`) returns no market for ETH/USDC or WETH/USDC at any fee tier, with any of Panoptic's deployed risk engines.
+The spec assumes an existing Panoptic V2 market on the Uniswap v4 ETH/USDC 5 bps pool. When this was written there was none. By December 2026 Panoptic's v4 factories had created four ETH/USDC markets, but all four together hold under 0.3 ETH and $350 of collateral (§6 lists every market).
 
 The live Panoptic V2 ETH market is on the **Uniswap v3 USDC/WETH 5 bps pool** (`0x88e6…5640`):
 
@@ -46,18 +46,20 @@ Other facts that shaped the design:
 | Spec | Implementation | Why |
 |---|---|---|
 | v4 pool + v4 Panoptic market | v3 USDC/WETH pool + its Panoptic market | §1 |
-| Reserve all in ETH | Reserve split: `usdcReserveShareBps` (default 50%) of it stays in USDC, deposited to the USDC tracker before the swap | Commission and part of the premium are charged in USDC |
+| Reserve all in ETH | Reserve split: `quoteReserveShareBps` (default 50%) of it stays in USDC, deposited to the USDC tracker before the swap | Commission and part of the premium are charged in USDC |
 | Slots = tokenIds at `strike + k·tickSpacing` | Slots = same chunk, `optionRatio` 2, 3, 4 (leg `i` holds `size · (i+1)` notional) | A different strike is a different chunk with no seller |
 | Strike grid every 2.5% | Absolute grid of `gridSpacing` = 250 ticks (≈2.53%) | Shared buckets need fixed, absolute strikes; sellers can target the router's grid |
 | Floor 75–100% | Floor bounds kept, but the chunk must be **fully out of the money** at entry (`StrikeInRange`); with the default ±4.8% width that means floors up to ≈95% | An in-the-money mint pays the intrinsic value up front in USDC |
 | `setRehedgeMode(id, mode, fixedFloorTick)` | `setRehedgeMode(id, mode)`; FIXED_FLOOR re-hedges at the bucket's original strike once it is out of the money again | A per-user floor tick cannot be shared in a bucket |
-| `unwind(id, amount, mode, limits)` | `unwind(UnwindParams)`, adding `minUsdcOut` and `deadline` | Slippage protection for SELL_AND_CLOSE |
+| `unwind(id, amount, mode, limits)` | `unwind(UnwindParams)`, adding `minQuoteOut` and `deadline` | Slippage protection for SELL_AND_CLOSE |
 | SELL_AND_CLOSE swaps the user's ETH | The user's ETH is deposited as collateral **before** the burn, then everything is closed into USDC | In safe mode the burn settles physically and needs that ETH (tested after a crash) |
 | Per-token premium/payout accumulators, uint | Signed accumulators of **CollateralTracker shares** per 1e18 notional, crystallized into each position on every touch | Lending yield flows through share prices; costs can be negative payouts |
 | Equity in ETH, oracle price | Same, at Panoptic's TWAP (`getTWAP`) | |
 | `liquidateUser` returns ETH | Returns **WETH** (and USDC) | A holder's `receive` can never block liquidation |
 | One contract | Router + `UserModule` + `KeeperModule` + `ViewModule` (delegatecall, shared `RouterBase` storage) | EIP-170: one contract was 42 KB |
 | `claim` = pending payouts | `claim` pays realized payouts (net of costs), only while the position stays above maintenance | |
+| One router, ETH/USDC | One router per Panoptic market, deployed by `ProtectedBuyFactory`; ETH/USDC are generalized to asset/quote | §6 |
+| `topUp(id)` payable | `topUp(id, amount)`: ETH when the asset is WETH, else an approved ERC-20 | Non-ETH assets |
 
 ## 4. Accounting model
 
@@ -84,26 +86,49 @@ All value the router holds in Panoptic is CollateralTracker shares in two tokens
 
 | Contract | Role |
 |---|---|
+| `ProtectedBuyFactory` | Creates one router per market in stages (§6) and lists the markets |
 | `ProtectedBuyRouter` | Entry point: `protectedBuy`, admin, ERC-6909 receipts. Forwards everything else via `fallback`. |
 | `router/RouterBase` | Storage layout, immutables and all shared internal logic. **Add state only here.** |
 | `router/UserModule` | `unwind`, `claim`, `topUp`, `setRehedgeMode`, `liquidateUser` |
 | `router/KeeperModule` | `reconcile` (and the internal reconcile hook), `rehedge`, `consolidate`, `checkpoint`, `pokeOracle` |
 | `router/ViewModule` | Read-only views |
-| `adapters/SwapAdapterV3Direct` | Exact-input swaps on the v3 pool |
+| `adapters/SwapAdapterV3Direct` | Exact-input swaps on the market's v3 pool (deployed by the factory) |
 | `libraries/BucketLib`, `AccountingLib` | Strike grid, tokenIds, conversions; signed accumulator math |
 | `interfaces/IPanoptic` | Minimal ABI-compatible Panoptic interfaces (Panoptic's own contracts do not compile under via-IR) |
 
-The router, user module and keeper module each sit within about 1.2–1.8 KB of the 24 KB limit at `optimizer_runs = 200`. New logic will need another module or a trim.
+The router, user module and keeper module each sit within about 1.2–1.3 KB of the 24 KB limit at `optimizer_runs = 200`. New logic will need another module or a trim.
 
 Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), and every parameter has hard-coded bounds. `guardian` can pause new entries only; unwind, claim and topUp are never paused.
 
-## 6. Deployments
+## 6. Markets: asset/quote and the factory
 
-- **Mainnet** (`script/Deploy.s.sol`): router stack on the live market, owned by a 48-hour `TimelockController`. Simulated against a mainnet fork; not broadcast yet.
+The router was written for ETH/USDC; it now serves any Panoptic V2 market on a Uniswap v3 pool, one router per market.
+
+**Naming.** Production code says *asset* for the token bought and protected (was ETH/WETH) and *quote* for the token paid and paid out by the puts (was USDC): `ASSET`, `QUOTE`, `CT_ASSET`, `CT_QUOTE`, `ASSET_IS_TOKEN0`, `quoteIn`, `minAssetOut`, `minQuoteOut`, `positionEquityAsset`, and so on. Tests and scripts about the real USDC/WETH market keep concrete names. The spec's ETH reads as the asset and its USDC as the quote.
+
+**What changed in the router.**
+- The asset is a constructor argument and must be one of the market's two collateral tokens; the other is the quote. Token order was already a parameter everywhere (`BucketLib`).
+- Native ETH is a convenience for whichever side is WETH, not an assumption. `_pull` takes ETH (and wraps it) or an approved ERC-20; `_send` pays ERC-20 or unwraps WETH. So `protectedBuy` is payable for a WETH quote (X/WETH markets), `topUp(id, amount)` and SELL_AND_CLOSE take the asset by approval unless it is WETH, and quote payouts on X/WETH markets arrive as ETH. `liquidateUser` still pays ERC-20 (WETH, not ETH) so a holder's `receive` cannot block it.
+- The bounty cap is per market (`MAX_BOUNTY`, an immutable in asset units: 0.05 ETH and 0.001 WBTC are not the same amount). Grid and width are per market too, since the tick spacing differs (60 on 0.3% pools): `gridSpacing` must be a multiple of it.
+- Everything else (strike grid, accounting, reconcile, rehedge) was already in ticks and CollateralTracker shares and needed no change. Decimals never enter the on-chain math.
+
+**The factory.** A router is four contracts of about 23 KB each. The factory cannot contain their bytecode (EIP-170), and all four in one transaction would pass the per-transaction gas cap (EIP-7825). So `ProtectedBuyFactory` builds a market in stages:
+1. `createMarket(panopticPool, asset, config)` (factory owner): checks that the asset is one of the market's tokens and that the market is on a v3 pool (its pool key is `abi.encode(pool)`; v4 markets are refused), deploys the market's swap adapter and stores the router configuration (owner, guardian, parameters, bounty cap).
+2. `deployNext(key, creationCode)` four times (anyone): keeper module, user module, view module, router. The factory accepts the code only if its keccak256 matches the hash approved at the factory's construction for that stage, and appends the constructor arguments itself. Whoever sends it, the result is the reviewed code wired to that market.
+
+`getMarkets()` lists every market with its stage; the frontend shows the live ones. One market per (Panoptic pool, asset): a second router on the same pool protecting the other token is allowed. The factory owner chooses markets and parameters; each router belongs to the owner in its configuration (the timelock).
+
+**Which markets exist (mainnet, December 2026, from both factories' `PoolDeployed` events).** 17 v3 markets and 10 v4 markets. Only the USDC/WETH 5 bps market holds real collateral (about $969k and 146 WETH). The rest hold between nothing and about $2.8k: WBTC/USDC, WBTC/WETH, cbBTC, LINK, AAVE, UNI, PAXG, XAUt, PENDLE, EIGEN, ENA, NEAR, LIT, DRV and others. A router on them works (tested on WBTC/USDC and WBTC/WETH with a seller provided by the test) but cannot open protection until someone sells puts there.
+
+**Not supported yet: Uniswap v4 markets.** They need a v4 swap adapter, Panoptic's v4 position manager (different pool key), and collateral in native ETH (`asset()` is `address(0)`).
+
+## 7. Deployments
+
+- **Mainnet** (`script/Deploy.s.sol`): the factory and the USDC/WETH market's router, owned by a 48-hour `TimelockController`; the deployer hands the factory to the timelock after the first market. Simulated against a mainnet fork; not broadcast yet.
 - **Sepolia** (`script/sepolia/`, `pnpm deploy:sepolia`): Panoptic has no usable v3 market on Sepolia, only Uniswap v4 test markets (native-ETH ones with prices pinned at the max tick, and two near-empty WETH ones). So the Sepolia deployment:
   - deploys Panoptic V2 core for v3 pools, with mainnet's live risk parameters;
   - creates a market on Sepolia's v3 USDC/WETH 5 bps pool;
-  - deploys the router behind a 1-hour timelock;
+  - deploys the factory and, through it, the router behind a 1-hour timelock (the factory stays with the deployer unless `FACTORY_OWNER` is set, so test markets need no timelock round);
   - can seed put sellers on the router's grid.
 
   Rehearsed end to end on a Sepolia fork, including a protected buy, a partial unwind and a sell-and-close.
@@ -112,7 +137,7 @@ Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), a
 - Panoptic transactions use more gas when mined a little after estimation (a new oracle epoch, interest accrual). The deploy tooling uses a 2× gas multiplier and the frontend a 25% buffer.
 - **Premium commission:** mainnet's live risk engine charges a **7.5%** premium commission, not the 2.5% the spec assumes in §2. The router reads it live; the spec's reserve sizing (§3.1) should be recalibrated with it.
 
-## 7. Open items
+## 8. Open items
 
 1. **Q7 calibration** with an archive RPC: in-range premium rate for the default width, p50/p90, to set the default reserve (§3.1 of the spec).
 2. **Invariant fuzzing (M5).** The accounting invariant is asserted in every fork scenario, but there is no stateful random-sequence fuzz yet; it needs a fork-friendly handler and an archive RPC to be fast enough.
@@ -121,3 +146,6 @@ Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), a
 5. **Insurance fund rebalancing.** After physical exercises the fund can hold a negative balance in one token against a positive one in the other. A keeper or owner swap to rebalance is not implemented.
 6. **Safe mode:** burns of in-the-money legs settle physically and revert for lack of WETH. RETURN_RESERVE unwinds, liquidations and rehedges of such legs wait until Panoptic leaves safe mode; SELL_AND_CLOSE works throughout.
 7. **External audit**, and a review of the module and delegatecall pattern in particular.
+8. **Seller liquidity on other markets.** Every Panoptic market except USDC/WETH is nearly empty (§6). The router works on them, but protection needs sellers.
+9. **Uniswap v4 markets** (§6).
+10. **The Sepolia deployment predates the factory.** Redeploy with `pnpm deploy:sepolia` to use this version there.
