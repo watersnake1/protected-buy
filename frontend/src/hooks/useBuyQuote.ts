@@ -1,15 +1,7 @@
 import { encodeAbiParameters } from 'viem'
 import { useReadContract } from 'wagmi'
-import {
-  MARKET,
-  POOL_FEE,
-  quoterAbi,
-  ROUTER,
-  routerAbi,
-  sfpmAbi,
-  TARGET_CHAIN_ID,
-  TICK_SPACING,
-} from '../config/contracts'
+import { POOL_FEE, quoterAbi, ROUTER, routerAbi, sfpmAbi, TARGET_CHAIN_ID, TICK_SPACING } from '../config/contracts'
+import { useMarketConfig } from '../config/market'
 import {
   halfRange,
   isOutOfTheMoney,
@@ -22,7 +14,6 @@ import {
 } from '../lib/math'
 import type { RouterParams } from './useRouter'
 
-const V3_POOL_KEY = encodeAbiParameters([{ type: 'address' }], [MARKET.pool])
 /** Panoptic's maxSpread for this market: buyers may remove at most 9x the liquidity left in the chunk. */
 const ASSUMED_MAX_SPREAD = 9
 const RUNGS = [10_000, 7500, 5000, 2500]
@@ -31,15 +22,18 @@ export type BuyQuote = ReturnType<typeof useBuyQuote>
 
 /** Off-chain preview of protectedBuy: replicates the router's reserve split, strike choice and coverage ladder. */
 export function useBuyQuote(usdcIn: bigint, floorBps: number, reserveBps: number, params?: RouterParams) {
+  const m = useMarketConfig()
+  // Panoptic keys Uniswap v3 pools in the SFPM by abi.encode(pool)
+  const poolKey = encodeAbiParameters([{ type: 'address' }], [m.pool])
   const share = BigInt(params?.usdcReserveShareBps ?? 5000)
   const reserveUsdc = (usdcIn * BigInt(reserveBps) * share) / 100_000_000n
   const swapIn = usdcIn - reserveUsdc
 
   const quote = useReadContract({
-    address: MARKET.quoter,
+    address: m.quoterV2,
     abi: quoterAbi,
     functionName: 'quoteExactInputSingle',
-    args: [{ tokenIn: MARKET.usdc, tokenOut: MARKET.weth, amountIn: swapIn, fee: POOL_FEE, sqrtPriceLimitX96: 0n }],
+    args: [{ tokenIn: m.usdc, tokenOut: m.weth, amountIn: swapIn, fee: POOL_FEE, sqrtPriceLimitX96: 0n }],
     chainId: TARGET_CHAIN_ID,
     query: { enabled: swapIn > 0n, refetchInterval: 15_000 },
   })
@@ -54,12 +48,12 @@ export function useBuyQuote(usdcIn: bigint, floorBps: number, reserveBps: number
   const tickUpper = strike !== undefined && half !== undefined ? strike + half : undefined
 
   const liquidity = useReadContract({
-    address: MARKET.sfpm,
+    address: m.sfpm,
     abi: sfpmAbi,
     functionName: 'getAccountLiquidity',
-    args: [V3_POOL_KEY, MARKET.panopticPool, 0n, tickLower ?? 0, tickUpper ?? 0],
+    args: [poolKey, m.panopticPool!, 0n, tickLower ?? 0, tickUpper ?? 0],
     chainId: TARGET_CHAIN_ID,
-    query: { enabled: tickLower !== undefined, refetchInterval: 30_000 },
+    query: { enabled: tickLower !== undefined && !!m.sfpm && !!m.panopticPool, refetchInterval: 30_000 },
   })
   const bucketId = useReadContract({
     address: ROUTER,

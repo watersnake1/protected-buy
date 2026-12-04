@@ -1,4 +1,4 @@
-import { TARGET_CHAIN_ID } from '../config/contracts'
+import { TARGET_CHAIN } from '../config/contracts'
 import { useMarket } from '../hooks/useMarket'
 import { fmtUsd } from '../lib/math'
 import { Badge, Stat } from './ui'
@@ -11,7 +11,7 @@ export function MarketStrip() {
       <Stat label="Panoptic TWAP" value={m.twapPrice ? fmtUsd(m.twapPrice) : '…'} sub="used for margin checks" />
       <div className="ml-auto flex items-center gap-2">
         {m.safeMode !== undefined && m.safeMode > 0 && <Badge tone="amber">Panoptic safe mode {m.safeMode}</Badge>}
-        <Badge tone="blue">{TARGET_CHAIN_ID === 1 ? 'Ethereum' : 'Anvil fork'}</Badge>
+        <Badge tone="blue">{TARGET_CHAIN.name}</Badge>
       </div>
     </div>
   )

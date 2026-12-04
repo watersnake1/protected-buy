@@ -1,6 +1,7 @@
 import type { Address } from 'viem'
 import { useReadContract, useReadContracts } from 'wagmi'
-import { collateralTrackerAbi, MARKET, ROUTER, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
+import { collateralTrackerAbi, ROUTER, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
+import { useMarketConfig } from '../config/market'
 
 const RehedgeMode = { NONE: 0, TRAILING_PCT: 1, FIXED_FLOOR: 2 } as const
 
@@ -41,6 +42,7 @@ const abs = (x: bigint) => (x < 0n ? -x : x)
  * `ownerOf(1..nextPositionId-1)`; details, buckets (following rehedge successors) and share values follow.
  */
 export function useOwnedPositions(owner?: Address) {
+  const m = useMarketConfig()
   const enabled = !!ROUTER && !!owner
   const common = { address: ROUTER, abi: routerAbi, chainId: TARGET_CHAIN_ID } as const
 
@@ -127,28 +129,28 @@ export function useOwnedPositions(owner?: Address) {
   // share balances -> token amounts
   const shareReads = raw.flatMap((r) => [
     {
-      address: MARKET.ctUsdc,
+      address: m.ctUsdc,
       abi: collateralTrackerAbi,
       functionName: 'convertToAssets',
       args: [abs(r.sh?.[0] ?? 0n)],
       chainId: TARGET_CHAIN_ID,
     } as const,
     {
-      address: MARKET.ctWeth,
+      address: m.ctWeth,
       abi: collateralTrackerAbi,
       functionName: 'convertToAssets',
       args: [abs(r.sh?.[1] ?? 0n)],
       chainId: TARGET_CHAIN_ID,
     } as const,
     {
-      address: MARKET.ctUsdc,
+      address: m.ctUsdc,
       abi: collateralTrackerAbi,
       functionName: 'convertToAssets',
       args: [abs(r.p?.claimableUsdc ?? 0n)],
       chainId: TARGET_CHAIN_ID,
     } as const,
     {
-      address: MARKET.ctWeth,
+      address: m.ctWeth,
       abi: collateralTrackerAbi,
       functionName: 'convertToAssets',
       args: [abs(r.p?.claimableWeth ?? 0n)],
@@ -157,7 +159,7 @@ export function useOwnedPositions(owner?: Address) {
   ])
   const assets = useReadContracts({
     contracts: shareReads,
-    query: { enabled: shareReads.length > 0, refetchInterval: 15_000 },
+    query: { enabled: shareReads.length > 0 && !!m.ctUsdc && !!m.ctWeth, refetchInterval: 15_000 },
   })
 
   const positions: PositionData[] = raw.flatMap((r, i) => {

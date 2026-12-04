@@ -22,7 +22,7 @@ frontend/           Vite + React 19 + TypeScript, wagmi 3 / viem, Tailwind 4
   src/hooks/        market data, buy quote, position discovery, transactions
   src/lib/math.ts   strike and price math (mirrors contracts/src/libraries/BucketLib.sol)
   src/generated/    typed ABIs and hooks from the Foundry build (git-ignored; `pnpm codegen`)
-scripts/            dev-setup.mjs, write-dev-env.mjs
+scripts/            dev-setup.mjs, deploy-sepolia.mjs, write-frontend-env.mjs
 ```
 
 ## Setup
@@ -93,6 +93,12 @@ variables:
 | `SELL_ETH_PER_STRIKE` | sized from collateral | step 3 |
 | `TEST_WALLET`, `TEST_WALLET_USDC` | none | step 3: send test USDC (6 decimals) to a wallet for trying buys |
 
+To use the frontend with it, run `pnpm frontend:env sepolia` (after a dry run: `pnpm frontend:env sepolia --fork`),
+then `pnpm dev` and switch your wallet to Sepolia. Buyers need test USDC: seed with `TEST_WALLET` /
+`TEST_WALLET_USDC`, or use Circle's faucet. The app reads Sepolia through a public RPC unless
+`VITE_SEPOLIA_RPC_URL` is set in `frontend/.env.local`; a URL with an API key in it is visible to anyone who loads the
+app.
+
 Test-token prices on that pool are arbitrary (ETH traded near $47k when checked). Seeding must run from an account
 with no positions in the new market. Panoptic V2 is BUSL-1.1; this deploys it on a testnet for testing only.
 
@@ -108,6 +114,7 @@ with no positions in the new market. Panoptic V2 is BUSL-1.1; this deploys it on
 | `pnpm dev` | Frontend dev server |
 | `pnpm dev:setup` | Deploy and seed the router on a running `anvil:fork` (see above) |
 | `pnpm deploy:sepolia` | Sepolia deployment (see above); `--dry-run` against `pnpm anvil:fork:sepolia` |
+| `pnpm frontend:env <anvil\|sepolia> [--fork]` | Point the frontend at a deployment (writes `frontend/.env.local`) |
 | `pnpm anvil:fork` | Local anvil forked from mainnet (chain id 31337, the frontend's "Foundry" chain) |
 | `pnpm test` | Contract and frontend tests |
 | `pnpm fmt` | `forge fmt` and Prettier |

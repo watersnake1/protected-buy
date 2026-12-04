@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { erc20Abi, parseUnits } from 'viem'
 import { useConnection, useReadContracts } from 'wagmi'
-import { MARKET, MAX_SPREAD_LIMIT, MAX_TICK, ROUTER, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
+import { MAX_SPREAD_LIMIT, MAX_TICK, ROUTER, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
+import { useMarketConfig } from '../config/market'
 import { useBuyQuote } from '../hooks/useBuyQuote'
 import { useMarket } from '../hooks/useMarket'
 import { useRouterState } from '../hooks/useRouter'
@@ -20,6 +21,7 @@ const MODES = [
 export function BuyPanel() {
   const { address, chainId } = useConnection()
   const { params, paused } = useRouterState()
+  const m = useMarketConfig()
   const market = useMarket()
   const tx = useTx()
 
@@ -37,9 +39,9 @@ export function BuyPanel() {
 
   const wallet = useReadContracts({
     contracts: [
-      { address: MARKET.usdc, abi: erc20Abi, functionName: 'balanceOf', args: [address!], chainId: TARGET_CHAIN_ID },
+      { address: m.usdc, abi: erc20Abi, functionName: 'balanceOf', args: [address!], chainId: TARGET_CHAIN_ID },
       {
-        address: MARKET.usdc,
+        address: m.usdc,
         abi: erc20Abi,
         functionName: 'allowance',
         args: [address!, ROUTER!],
@@ -72,7 +74,7 @@ export function BuyPanel() {
   const ready = !!address && !wrongChain && usdcIn > 0n && q.ethOut !== undefined && problems.length === 0
 
   async function approve() {
-    await tx.send({ address: MARKET.usdc, abi: erc20Abi, functionName: 'approve', args: [ROUTER!, usdcIn] })
+    await tx.send({ address: m.usdc, abi: erc20Abi, functionName: 'approve', args: [ROUTER!, usdcIn] })
   }
 
   async function buy() {

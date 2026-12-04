@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { WagmiProvider } from 'wagmi'
 import App from './App.tsx'
+import { MarketProvider } from './config/market.tsx'
 import { config } from './config/wagmi.ts'
 import './index.css'
 
@@ -12,7 +13,9 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <WagmiProvider config={config}>
       <QueryClientProvider client={queryClient}>
-        <App />
+        <MarketProvider>
+          <App />
+        </MarketProvider>
       </QueryClientProvider>
     </WagmiProvider>
   </StrictMode>,

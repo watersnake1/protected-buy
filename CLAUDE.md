@@ -17,7 +17,9 @@ deviating.
   `include` list in `frontend/wagmi.config.ts`.
 - Keep `contracts/src/libraries/MainnetAddresses.sol` and `frontend/src/config/addresses.ts` in sync, and
   `frontend/src/lib/math.ts` in step with `BucketLib` (its tests share expected values with `BucketLib.t.sol`).
-- Frontend: the router ABI is `IProtectedBuyRouter` (generated). Positions are found by scanning `ownerOf` over
+- Frontend: chains 1, 11155111 and 31337 (`VITE_CHAIN_ID`). Per-chain Uniswap venue and tokens live in
+  `frontend/src/config/addresses.ts`; Panoptic's addresses are read from the router (`config/market.tsx`). The router
+  ABI is `IProtectedBuyRouter` (generated). Positions are found by scanning `ownerOf` over
   sequential ids. `useTx` simulates (to decode reverts) and adds a 25% gas buffer: Panoptic's gas use varies with time.
 - Local dev: `pnpm anvil:fork`, then `pnpm dev:setup`, then `pnpm dev` (see README).
 - Sepolia: `pnpm deploy:sepolia` (rehearse with `--dry-run` on `pnpm anvil:fork:sepolia`). Scripts that deploy

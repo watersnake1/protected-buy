@@ -3,7 +3,7 @@ import { ConnectButton } from './components/ConnectButton'
 import { MarketStrip } from './components/MarketStrip'
 import { PositionsPanel } from './components/PositionsPanel'
 import { Notice } from './components/ui'
-import { ROUTER, TARGET_CHAIN_ID } from './config/contracts'
+import { ROUTER, TARGET_CHAIN, TARGET_CHAIN_ID } from './config/contracts'
 
 export default function App() {
   return (
@@ -18,8 +18,19 @@ export default function App() {
 
       {!ROUTER && (
         <Notice tone="blue">
-          No router configured for {TARGET_CHAIN_ID === 1 ? 'Ethereum' : 'the anvil fork'}. For local development run{' '}
-          <code>pnpm anvil:fork</code> and <code>pnpm dev:setup</code>, then restart <code>pnpm dev</code>.
+          No router configured for {TARGET_CHAIN.name}.{' '}
+          {TARGET_CHAIN_ID === 31337 ? (
+            <>
+              Run <code>pnpm anvil:fork</code> and <code>pnpm dev:setup</code>, then restart <code>pnpm dev</code>.
+            </>
+          ) : TARGET_CHAIN_ID === 11155111 ? (
+            <>
+              Deploy with <code>pnpm deploy:sepolia</code>, run <code>pnpm frontend:env sepolia</code>, then restart{' '}
+              <code>pnpm dev</code>.
+            </>
+          ) : (
+            <>Set VITE_ROUTER_ADDRESS once the router is deployed.</>
+          )}
         </Notice>
       )}
 

@@ -38,4 +38,4 @@ execFileSync(
   ['script', 'script/DevSetup.s.sol', '--rpc-url', rpcUrl, '--broadcast', '--unlocked', '--sender', accounts[0]],
   { cwd: join(root, 'contracts'), stdio: 'inherit', env: { ...process.env, DEV_USER: devUser } },
 )
-execFileSync('node', [join(root, 'scripts/write-dev-env.mjs')], { stdio: 'inherit' })
+execFileSync('node', [join(root, 'scripts/write-frontend-env.mjs'), 'anvil'], { stdio: 'inherit' })

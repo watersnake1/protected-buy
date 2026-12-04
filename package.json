@@ -20,6 +20,7 @@
     "dev": "pnpm --filter frontend dev",
     "dev:setup": "node scripts/dev-setup.mjs",
     "anvil:fork:sepolia": "anvil --fork-url \"$SEPOLIA_RPC_URL\" --port 8546",
-    "deploy:sepolia": "node scripts/deploy-sepolia.mjs"
+    "deploy:sepolia": "node scripts/deploy-sepolia.mjs",
+    "frontend:env": "node scripts/write-frontend-env.mjs"
   }
 }

@@ -108,6 +108,7 @@ Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), a
 
   Rehearsed end to end on a Sepolia fork, including a protected buy, a partial unwind and a sell-and-close.
 - Panoptic's sources compile against the OpenZeppelin version Panoptic pins (v5.0.2, `lib/openzeppelin-contracts-panoptic`). Newer OpenZeppelin proxies refuse to deploy without initializer data, which breaks Panoptic's `RiskEngineProxy`.
+- **Sepolia gas rules have moved ahead of Foundry 1.6.** Contract creation on Sepolia now costs roughly 7× what Foundry's local EVM charges: a library deploy simulated at 577k gas needed 3.8M, and the v3 position manager needs about 30M. Sepolia accepts transactions that large (gas limits up to 120M seen). The first real deploy failed on that underestimate. `pnpm deploy:sepolia` now runs forge with `--skip-simulation`, so each transaction's gas comes from the node's estimate, and it checks that recorded addresses have code after each step. Check the same before deploying to mainnet.
 - Panoptic transactions use more gas when mined a little after estimation (a new oracle epoch, interest accrual). The deploy tooling uses a 2× gas multiplier and the frontend a 25% buffer.
 - **Premium commission:** mainnet's live risk engine charges a **7.5%** premium commission, not the 2.5% the spec assumes in §2. The router reads it live; the spec's reserve sizing (§3.1) should be recalibrated with it.
 

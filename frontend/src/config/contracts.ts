@@ -1,9 +1,17 @@
 import { parseAbi, type Address } from 'viem'
 import { iProtectedBuyRouterAbi } from '../generated/contracts'
-import { mainnet } from './addresses'
+import { SUPPORTED_CHAINS, type SupportedChainId } from './addresses'
 
-/** Chain the app reads from and transacts on: 1 (mainnet) or 31337 (anvil mainnet fork, see `pnpm dev:setup`). */
-export const TARGET_CHAIN_ID = (Number(import.meta.env.VITE_CHAIN_ID) || 1) as 1 | 31337
+/**
+ * Chain the app reads from and transacts on: 1 (Ethereum), 11155111 (Sepolia) or 31337 (anvil mainnet fork, see
+ * `pnpm dev:setup`). An anvil fork of Sepolia keeps chain id 11155111: point VITE_SEPOLIA_RPC_URL at it.
+ */
+const configuredChainId = Number(import.meta.env.VITE_CHAIN_ID) || 1
+if (!(configuredChainId in SUPPORTED_CHAINS)) {
+  throw new Error(`VITE_CHAIN_ID ${configuredChainId} is not supported (use 1, 11155111 or 31337)`)
+}
+export const TARGET_CHAIN_ID = configuredChainId as SupportedChainId
+export const TARGET_CHAIN = SUPPORTED_CHAINS[TARGET_CHAIN_ID]
 
 export const ROUTER = (import.meta.env.VITE_ROUTER_ADDRESS || undefined) as Address | undefined
 
@@ -40,6 +48,7 @@ export const quoterAbi = parseAbi([
 ])
 
 export const panopticPoolAbi = parseAbi([
+  'function SFPM() view returns (address)',
   'function getTWAP() view returns (int24)',
   'function getCurrentTick() view returns (int24)',
   'function isSafeMode() view returns (uint8)',
@@ -50,14 +59,3 @@ export const sfpmAbi = parseAbi([
 ])
 
 export const collateralTrackerAbi = parseAbi(['function convertToAssets(uint256 shares) view returns (uint256)'])
-
-export const MARKET = {
-  usdc: mainnet.usdc,
-  weth: mainnet.weth,
-  pool: mainnet.v3UsdcWeth500,
-  quoter: mainnet.v3QuoterV2,
-  panopticPool: mainnet.panopticPool,
-  sfpm: mainnet.panopticSfpmV3,
-  ctUsdc: mainnet.panopticCtUsdc,
-  ctWeth: mainnet.panopticCtWeth,
-} as const

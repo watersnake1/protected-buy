@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { parseEther } from 'viem'
 import { useBalance, useConnection, useReadContract } from 'wagmi'
 import {
-  MARKET,
   MAX_SPREAD_LIMIT,
   MAX_TICK,
   POOL_FEE,
@@ -12,6 +11,7 @@ import {
   TARGET_CHAIN_ID,
   TICK_SPACING,
 } from '../config/contracts'
+import { useMarketConfig } from '../config/market'
 import { useMarket } from '../hooks/useMarket'
 import { useOwnedPositions, type PositionData } from '../hooks/usePositions'
 import { useRouterState } from '../hooks/useRouter'
@@ -188,14 +188,15 @@ function UnwindForm({ p, intrinsicUsd, onDone }: { p: PositionData; intrinsicUsd
   const [pct, setPct] = useState(100)
   const [mode, setMode] = useState<0 | 1>(0)
   const ethBalance = useBalance({ address, chainId: TARGET_CHAIN_ID })
+  const m = useMarketConfig()
 
   const amount = pct === 100 ? p.notional : (p.notional * BigInt(pct)) / 100n
   const frac = pct / 100
   const sellQuote = useReadContract({
-    address: MARKET.quoter,
+    address: m.quoterV2,
     abi: quoterAbi,
     functionName: 'quoteExactInputSingle',
-    args: [{ tokenIn: MARKET.weth, tokenOut: MARKET.usdc, amountIn: amount, fee: POOL_FEE, sqrtPriceLimitX96: 0n }],
+    args: [{ tokenIn: m.weth, tokenOut: m.usdc, amountIn: amount, fee: POOL_FEE, sqrtPriceLimitX96: 0n }],
     chainId: TARGET_CHAIN_ID,
     query: { enabled: mode === 1 && amount > 0n },
   })

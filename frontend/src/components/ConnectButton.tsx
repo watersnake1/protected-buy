@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useConnect, useConnection, useConnectors, useDisconnect, useSwitchChain, type Connector } from 'wagmi'
-import { TARGET_CHAIN_ID } from '../config/contracts'
+import { TARGET_CHAIN, TARGET_CHAIN_ID } from '../config/contracts'
 import { Button } from './ui'
 
 function shorten(address: string) {
@@ -47,7 +47,7 @@ export function ConnectButton() {
       <div className="flex items-center gap-2 text-sm">
         {chainId !== TARGET_CHAIN_ID && (
           <Button variant="danger" disabled={switching} onClick={() => switchChain({ chainId: TARGET_CHAIN_ID })}>
-            Switch to {TARGET_CHAIN_ID === 1 ? 'Ethereum' : 'Anvil fork'}
+            Switch to {TARGET_CHAIN.name}
           </Button>
         )}
         <span className="rounded-lg border border-neutral-300 px-3 py-2 font-mono dark:border-neutral-700">
