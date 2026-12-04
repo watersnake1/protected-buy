@@ -96,7 +96,11 @@ function PositionCard({ p }: { p: PositionData }) {
         <Stat
           label="Protected below"
           value={strikePrice ? fmtUsd(strikePrice) : '–'}
-          sub={strikePrice && price ? `${fmtPct(strikePrice / price - 1)} from price` : undefined}
+          sub={
+            strikePrice && price
+              ? `${fmtPct(Math.abs(strikePrice / price - 1))} ${strikePrice > price ? 'above' : 'below'} price`
+              : undefined
+          }
         />
         <Stat
           label="Pays in full below"
