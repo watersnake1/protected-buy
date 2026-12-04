@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
 import {TokenId} from "panoptic/types/TokenId.sol";
 import {IPanopticPool} from "../interfaces/IPanoptic.sol";
@@ -11,8 +12,8 @@ import {RouterBase} from "./RouterBase.sol";
 /// @notice Read-only views of the Protected Buy Router (positions, buckets, health, parameters).
 /// @dev Runs only through the router's delegatecall, on the router's storage.
 contract ViewModule is RouterBase {
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule)
-        RouterBase(panopticPool, permit2, weth, keeperModule)
+    constructor(IPanopticPool panopticPool, IERC20 asset, ISignatureTransfer permit2, IWETH weth, address keeperModule)
+        RouterBase(panopticPool, asset, permit2, weth, keeperModule)
     {}
 
     function params() external view onlyDelegated returns (Params memory) {
@@ -32,10 +33,10 @@ contract ViewModule is RouterBase {
             mode: pos.mode,
             floorBps: pos.floorBps,
             notional: pos.notional,
-            sharesUsdc: pos.shares[U],
-            sharesWeth: pos.shares[E],
-            claimableUsdc: pos.claimable[U],
-            claimableWeth: pos.claimable[E]
+            sharesQuote: pos.shares[Q],
+            sharesAsset: pos.shares[A],
+            claimableQuote: pos.claimable[Q],
+            claimableAsset: pos.claimable[A]
         });
     }
 
@@ -66,7 +67,7 @@ contract ViewModule is RouterBase {
         return _accountHealthBps();
     }
 
-    function positionEquityEth(uint256 positionId)
+    function positionEquityAsset(uint256 positionId)
         external
         view
         onlyDelegated
@@ -75,8 +76,8 @@ contract ViewModule is RouterBase {
         return _equity(positionId);
     }
 
-    function positionClaimShares(uint256 positionId) external view onlyDelegated returns (int256 usdc, int256 weth) {
+    function positionClaimShares(uint256 positionId) external view onlyDelegated returns (int256 quote, int256 asset) {
         int256[2] memory net = _netShares(positionId);
-        return (net[U], net[E]);
+        return (net[Q], net[A]);
     }
 }

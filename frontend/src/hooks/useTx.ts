@@ -17,7 +17,7 @@ export type TxRequest = {
 const FRIENDLY: Record<string, string> = {
   InsufficientCoverage:
     'Not enough seller liquidity at this strike for your minimum coverage. Try a different floor or a lower minimum coverage.',
-  StrikeInRange: 'The current ETH price is inside this strike’s range. Pick a lower floor.',
+  StrikeInRange: 'The current price is inside this strike’s range. Pick a lower floor.',
   GridFull: 'All strike buckets are in use. Try a floor near an existing bucket.',
   BucketBusy:
     'All slots in this strike bucket are taken until a keeper consolidates it. Try again later or another floor.',
@@ -30,7 +30,7 @@ const FRIENDLY: Record<string, string> = {
   NothingToDo: 'Nothing to do.',
   StaleDeadline: 'The transaction deadline passed. Try again.',
   NotEnoughTokens:
-    'Panoptic would settle this close physically (it is in safe mode after a sharp move) and the router lacks ETH for it. Use “Sell & close” or try again later.',
+    'Panoptic would settle this close physically (it is in safe mode after a sharp move) and the router lacks the asset for it. Tick “Also sell” to deliver it, or try again later.',
   StaleOracle: 'Panoptic’s oracle is catching up with a recent price move. Try again in a few minutes.',
   PriceImpactTooLarge: 'Price impact too large for Panoptic right now. Try a smaller amount.',
   EffectiveLiquidityAboveThreshold: 'Not enough seller liquidity for this size.',

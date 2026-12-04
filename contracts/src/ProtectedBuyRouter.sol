@@ -15,8 +15,8 @@ import {IWETH} from "./interfaces/IWETH.sol";
 import {RouterBase} from "./router/RouterBase.sol";
 
 /// @title ProtectedBuyRouter
-/// @notice Buy spot ETH with USDC and get a Panoptic V2 long put covering it, in one transaction. All puts live in one
-///         Panoptic account owned by this contract; per-user records are kept here and represented by ERC-6909
+/// @notice Buy spot asset with quote and get a Panoptic V2 long put covering it, in one transaction. All puts live in
+/// one Panoptic account owned by this contract; per-user records are kept here and represented by ERC-6909
 /// receipts. @dev The full external interface is `IProtectedBuyRouter`. This contract serves entries, admin and views
 /// itself and
 ///      forwards position management to `USER_MODULE`, upkeep to `KEEPER_MODULE` and read-only views to `VIEW_MODULE`
@@ -29,30 +29,39 @@ contract ProtectedBuyRouter is RouterBase {
 
     address public immutable USER_MODULE;
     address public immutable VIEW_MODULE;
+    /// @notice Cap on the keeper and liquidation bounties, in asset units (set per market: 1 unit of WBTC and of WETH
+    ///         are worth very different amounts).
+    uint96 public immutable MAX_BOUNTY;
 
-    constructor(
-        IPanopticPool panopticPool,
-        ISwapAdapter adapter,
-        ISignatureTransfer permit2,
-        IWETH weth,
-        address owner_,
-        address guardian_,
-        Params memory params_,
-        address userModule,
-        address keeperModule,
-        address viewModule
-    ) RouterBase(panopticPool, permit2, weth, keeperModule) {
-        USER_MODULE = userModule;
-        VIEW_MODULE = viewModule;
-        owner = owner_;
-        guardian = guardian_;
-        swapAdapter = adapter;
-        _validateParams(params_);
-        _params = params_;
+    /// @dev Constructor arguments, grouped to keep the factory's encoding simple.
+    struct Init {
+        IPanopticPool panopticPool;
+        IERC20 asset;
+        ISwapAdapter adapter;
+        ISignatureTransfer permit2;
+        IWETH weth;
+        address owner;
+        address guardian;
+        Params params;
+        uint96 maxBounty;
+        address userModule;
+        address keeperModule;
+        address viewModule;
+    }
+
+    constructor(Init memory i) RouterBase(i.panopticPool, i.asset, i.permit2, i.weth, i.keeperModule) {
+        USER_MODULE = i.userModule;
+        VIEW_MODULE = i.viewModule;
+        MAX_BOUNTY = i.maxBounty;
+        owner = i.owner;
+        guardian = i.guardian;
+        swapAdapter = i.adapter;
+        _checkParams(i.params);
+        _params = i.params;
         _buckets.push();
 
-        USDC.forceApprove(address(CT_USDC), type(uint256).max);
-        IERC20(address(WETH)).forceApprove(address(CT_WETH), type(uint256).max);
+        QUOTE.forceApprove(address(CT_QUOTE), type(uint256).max);
+        ASSET.forceApprove(address(CT_ASSET), type(uint256).max);
     }
 
     receive() external payable {
@@ -72,7 +81,7 @@ contract ProtectedBuyRouter is RouterBase {
         } else if (
             sel == IProtectedBuyRouter.getPosition.selector || sel == IProtectedBuyRouter.getBucket.selector
                 || sel == IProtectedBuyRouter.positionList.selector
-                || sel == IProtectedBuyRouter.positionEquityEth.selector
+                || sel == IProtectedBuyRouter.positionEquityAsset.selector
                 || sel == IProtectedBuyRouter.accountHealthBps.selector || sel == IProtectedBuyRouter.params.selector
                 || sel == IProtectedBuyRouter.bucketCount.selector
                 || sel == IProtectedBuyRouter.positionClaimShares.selector
@@ -96,20 +105,22 @@ contract ProtectedBuyRouter is RouterBase {
         _;
     }
 
-    function protectedBuy(BuyParams calldata p) external nonReentrant returns (uint256 positionId) {
+    /// @notice Buy the asset with `p.quoteIn` of the quote and open a put under it. Send ETH instead of approving
+    ///         the quote when the quote is WETH.
+    function protectedBuy(BuyParams calldata p) external payable nonReentrant returns (uint256 positionId) {
         if (entriesPaused) revert EntriesPaused();
         if (block.timestamp > p.deadline) revert StaleDeadline();
         Params memory P = _params;
         if (p.reserveBps < P.minReserveBps || p.reserveBps > P.maxReserveBps) revert ReserveOutOfBounds();
         if (p.floorBps < MIN_FLOOR_BPS || p.floorBps > MAX_FLOOR_BPS) revert FloorOutOfBounds();
-        if (p.minCoverageBps == 0 || p.minCoverageBps > BPS || p.usdcIn == 0) revert InvalidParams();
+        if (p.minCoverageBps == 0 || p.minCoverageBps > BPS || p.quoteIn == 0) revert InvalidParams();
         _reconcileIfNeeded();
 
-        // 1-2. pull USDC, keep the USDC part of the reserve, swap the rest for ETH
-        _pullUsdc(p);
-        uint256 reserveUsdc = (p.usdcIn * p.reserveBps * P.usdcReserveShareBps) / (BPS * BPS);
-        uint256 ethOut = _swap(address(USDC), address(WETH), p.usdcIn - reserveUsdc, p.minEthOut);
-        uint256 reserveEth = (ethOut * p.reserveBps * (BPS - P.usdcReserveShareBps)) / (BPS * BPS);
+        // 1-2. pull quote, keep the quote part of the reserve, swap the rest for asset
+        _pullQuote(p);
+        uint256 reserveQuote = (p.quoteIn * p.reserveBps * P.quoteReserveShareBps) / (BPS * BPS);
+        uint256 assetOut = _swap(address(QUOTE), address(ASSET), p.quoteIn - reserveQuote, p.minAssetOut);
+        uint256 reserveAsset = (assetOut * p.reserveBps * (BPS - P.quoteReserveShareBps)) / (BPS * BPS);
 
         // 4. bucket and slot
         (uint32 bucketId, uint256 legIndex) = _selectBucket(p.floorBps, P);
@@ -118,26 +129,26 @@ contract ProtectedBuyRouter is RouterBase {
 
         // 5. reserves into Panoptic collateral
         int256[2] memory shares;
-        if (reserveUsdc > 0) shares[U] = CT_USDC.deposit(reserveUsdc, address(this)).toInt256();
-        if (reserveEth > 0) shares[E] = CT_WETH.deposit(reserveEth, address(this)).toInt256();
+        if (reserveQuote > 0) shares[Q] = CT_QUOTE.deposit(reserveQuote, address(this)).toInt256();
+        if (reserveAsset > 0) shares[A] = CT_ASSET.deposit(reserveAsset, address(this)).toInt256();
 
         // 6. coverage ladder; the entry commission is charged to this position
         (uint128 notional, uint16 coverageBps, int256[2] memory cost) =
-            _openCoverage(bucketId, legIndex, ethOut, p.minCoverageBps, p.putLimits);
-        shares[U] += cost[U];
-        shares[E] += cost[E];
+            _openCoverage(bucketId, legIndex, assetOut, p.minCoverageBps, p.putLimits);
+        shares[Q] += cost[Q];
+        shares[A] += cost[A];
 
-        // 7. partial coverage: release the surplus ETH reserve
-        uint256 surplusEth;
-        if (notional < ethOut) {
-            surplusEth = reserveEth - (reserveEth * notional) / ethOut;
-            if (surplusEth > 0) shares[E] -= _withdraw(E, surplusEth, address(this)).toInt256();
+        // 7. partial coverage: release the surplus asset reserve
+        uint256 surplusAsset;
+        if (notional < assetOut) {
+            surplusAsset = reserveAsset - (reserveAsset * notional) / assetOut;
+            if (surplusAsset > 0) shares[A] -= _withdraw(A, surplusAsset, address(this)).toInt256();
         }
 
-        // insurance fee, in WETH shares
-        int256 fee = CT_WETH.convertToShares((uint256(notional) * P.insuranceFeeBps) / BPS).toInt256();
-        shares[E] -= fee;
-        insurance[E] += fee;
+        // insurance fee, in asset shares
+        int256 fee = CT_ASSET.convertToShares((uint256(notional) * P.insuranceFeeBps) / BPS).toInt256();
+        shares[A] -= fee;
+        insurance[A] += fee;
 
         // 8-9. record and receipt
         positionId = nextPositionId++;
@@ -158,16 +169,16 @@ contract ProtectedBuyRouter is RouterBase {
         if (_accountHealthBps() < P.minHealthBps) revert HealthLow();
         _snapshot();
 
-        // 10. spot ETH to the user, last
-        _sendEth(msg.sender, ethOut - reserveEth + surplusEth);
+        // 10. spot asset to the user, last
+        _send(ASSET, msg.sender, assetOut - reserveAsset + surplusAsset);
 
         emit ProtectedBuy(
             positionId,
             msg.sender,
-            p.usdcIn,
-            ethOut,
-            reserveEth - surplusEth,
-            reserveUsdc,
+            p.quoteIn,
+            assetOut,
+            reserveAsset - surplusAsset,
+            reserveQuote,
             notional,
             bucketId,
             b.strike,
@@ -176,12 +187,17 @@ contract ProtectedBuyRouter is RouterBase {
     }
 
     function setParams(Params calldata p) external onlyOwner {
-        _validateParams(p);
+        _checkParams(p);
         if ((p.gridSpacing != _params.gridSpacing || p.width != _params.width) && liveBucketCount != 0) {
             revert InvalidParams();
         }
         _params = p;
         emit ParamsUpdated(p);
+    }
+
+    function _checkParams(Params memory p) internal view {
+        _validateParams(p);
+        if (p.keeperBounty > MAX_BOUNTY || p.liquidationBounty > MAX_BOUNTY) revert InvalidParams();
     }
 
     function setSwapAdapter(ISwapAdapter adapter) external onlyOwner {

@@ -2,7 +2,7 @@
 pragma solidity ^0.8.24;
 
 /// @title Protected Buy Router: types, events and errors
-/// @notice Swap USDC for spot ETH and open a Panoptic V2 long put covering it, in one transaction.
+/// @notice Swap quote for spot asset and open a Panoptic V2 long put covering it, in one transaction.
 /// @dev Based on protected-buy-router-spec.md draft v0.1; see docs/implementation-notes.md for where the code differs.
 interface IProtectedBuyRouterTypes {
     // ------------------------------------------------------------------ types
@@ -27,8 +27,8 @@ interface IProtectedBuyRouterTypes {
     }
 
     struct BuyParams {
-        uint256 usdcIn;
-        uint256 minEthOut;
+        uint256 quoteIn;
+        uint256 minAssetOut;
         uint16 reserveBps; // share of the purchase kept as margin reserve, default 500
         uint16 floorBps; // put strike as a share of the post-swap price, default 9000
         uint16 minCoverageBps; // smallest acceptable coverage ladder rung, default 5000
@@ -40,10 +40,10 @@ interface IProtectedBuyRouterTypes {
 
     struct UnwindParams {
         uint256 positionId;
-        uint128 amount; // ETH notional to unwind
+        uint128 amount; // asset notional to unwind
         UnwindMode mode;
         int24[3] limits; // tick low, tick high, max spread for the burn/re-mint
-        uint256 minUsdcOut; // SELL_AND_CLOSE only: minimum total USDC returned
+        uint256 minQuoteOut; // SELL_AND_CLOSE only: minimum total quote returned
         uint256 deadline;
     }
 
@@ -51,7 +51,8 @@ interface IProtectedBuyRouterTypes {
     struct Params {
         uint16 minReserveBps;
         uint16 maxReserveBps;
-        uint16 usdcReserveShareBps; // part of the reserve kept in USDC (Panoptic charges commission and premium in it)
+        uint16 quoteReserveShareBps; // part of the reserve kept in quote (Panoptic charges commission and premium in
+        // it)
         uint16 insuranceFeeBps; // charged on notional at entry
         uint16 maintenanceBps; // per-position equity floor, share of notional
         uint16 minHealthBps; // protectedBuy reverts below this account health (collateral / requirement)
@@ -60,8 +61,8 @@ interface IProtectedBuyRouterTypes {
         int24 gridSpacing; // strike grid step in ticks
         int24 width; // Panoptic width of every leg
         int24 keeperTickTolerance; // tick band around the oracle for keeper-initiated dispatches
-        uint96 keeperBounty; // WETH paid from the insurance fund per successful keeper action
-        uint96 liquidationBounty; // WETH paid from the insurance fund per liquidateUser
+        uint96 keeperBounty; // asset paid from the insurance fund per successful keeper action
+        uint96 liquidationBounty; // asset paid from the insurance fund per liquidateUser
     }
 
     struct PositionView {
@@ -71,10 +72,10 @@ interface IProtectedBuyRouterTypes {
         RehedgeMode mode;
         uint16 floorBps;
         uint128 notional;
-        int256 sharesUsdc; // CollateralTracker shares, net of crystallized premium and payouts
-        int256 sharesWeth;
-        int256 claimableUsdc;
-        int256 claimableWeth;
+        int256 sharesQuote; // CollateralTracker shares, net of crystallized premium and payouts
+        int256 sharesAsset;
+        int256 claimableQuote;
+        int256 claimableAsset;
     }
 
     struct BucketView {
@@ -84,7 +85,7 @@ interface IProtectedBuyRouterTypes {
         uint128[4] legSize;
         uint128 totalNotional;
         uint128[3] groupNotional;
-        int256[2] accPremium; // [USDC, WETH] shares per 1e18 notional
+        int256[2] accPremium; // [quote, asset] shares per 1e18 notional
         int256[2] accPayout;
         uint32 successorTrailing;
         uint32 successorFixed;
@@ -95,26 +96,26 @@ interface IProtectedBuyRouterTypes {
     event ProtectedBuy(
         uint256 indexed positionId,
         address indexed owner,
-        uint256 usdcIn,
-        uint256 ethOut,
-        uint256 reserveEth,
-        uint256 reserveUsdc,
+        uint256 quoteIn,
+        uint256 assetOut,
+        uint256 reserveAsset,
+        uint256 reserveQuote,
         uint256 notional,
         uint32 indexed bucketId,
         int24 strikeTick,
         uint16 coverageBps
     );
-    event Unwound(uint256 indexed positionId, uint128 amount, UnwindMode mode, uint256 ethOut, uint256 usdcOut);
+    event Unwound(uint256 indexed positionId, uint128 amount, UnwindMode mode, uint256 assetOut, uint256 quoteOut);
     event ToppedUp(uint256 indexed positionId, uint256 amount);
-    event Claimed(uint256 indexed positionId, uint256 eth, uint256 usdc);
+    event Claimed(uint256 indexed positionId, uint256 asset, uint256 quote);
     event UserLiquidated(
         uint256 indexed positionId,
         address indexed liquidator,
-        uint256 ethReturned,
-        uint256 usdcReturned,
+        uint256 assetReturned,
+        uint256 quoteReturned,
         uint256 bounty
     );
-    event Reconciled(uint256[] removedTokenIds, int256 payoutUsdcShares, int256 payoutWethShares);
+    event Reconciled(uint256[] removedTokenIds, int256 payoutQuoteShares, int256 payoutAssetShares);
     event Rehedged(uint32 indexed oldBucketId, uint32 indexed newBucketId, uint256 notional, int24 newStrikeTick);
     event Consolidated(uint32 indexed bucketId, uint128 newSize);
     event BucketStatusChanged(uint32 indexed bucketId, BucketStatus status);
@@ -154,13 +155,16 @@ interface IProtectedBuyRouterTypes {
 interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
     // ------------------------------------------------------------------ user functions
 
-    function protectedBuy(BuyParams calldata p) external returns (uint256 positionId);
+    /// @notice Buy the asset with the quote and open a put under it. Payable only when the quote is WETH.
+    function protectedBuy(BuyParams calldata p) external payable returns (uint256 positionId);
 
-    function topUp(uint256 positionId) external payable;
+    /// @notice Add `amount` of the asset to a position's reserve (as ETH when the asset is WETH, else approved).
+    function topUp(uint256 positionId, uint256 amount) external payable;
 
-    function unwind(UnwindParams calldata p) external payable returns (uint256 ethOut, uint256 usdcOut);
+    /// @notice SELL_AND_CLOSE takes `p.amount` of the asset from the caller (as ETH when it is WETH, else approved).
+    function unwind(UnwindParams calldata p) external payable returns (uint256 assetOut, uint256 quoteOut);
 
-    function claim(uint256 positionId) external returns (uint256 eth, uint256 usdc);
+    function claim(uint256 positionId) external returns (uint256 asset, uint256 quote);
 
     function setRehedgeMode(uint256 positionId, RehedgeMode mode) external;
 
@@ -186,12 +190,12 @@ interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
 
     function positionList() external view returns (uint256[] memory);
 
-    function positionEquityEth(uint256 positionId) external view returns (int256 equity, uint256 maintenance);
+    function positionEquityAsset(uint256 positionId) external view returns (int256 equity, uint256 maintenance);
 
     function accountHealthBps() external view returns (uint256);
 
     /// @notice A position's claim in CollateralTracker shares, including accruals since its last crystallization.
-    function positionClaimShares(uint256 positionId) external view returns (int256 usdc, int256 weth);
+    function positionClaimShares(uint256 positionId) external view returns (int256 quote, int256 asset);
 
     function params() external view returns (Params memory);
 
@@ -210,13 +214,22 @@ interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
 
     function PANOPTIC_POOL() external view returns (address);
 
-    function CT_USDC() external view returns (address);
+    function CT_QUOTE() external view returns (address);
 
-    function CT_WETH() external view returns (address);
+    function CT_ASSET() external view returns (address);
 
-    function USDC() external view returns (address);
+    /// @notice The token users buy and protect.
+    function ASSET() external view returns (address);
 
+    /// @notice The token users pay with; the puts settle in it.
+    function QUOTE() external view returns (address);
+
+    function ASSET_IS_TOKEN0() external view returns (bool);
+
+    /// @notice Native-ETH wrapper: ETH is taken and paid for whichever of the asset and quote is WETH.
     function WETH() external view returns (address);
+
+    function MAX_BOUNTY() external view returns (uint96);
 
     function swapAdapter() external view returns (address);
 

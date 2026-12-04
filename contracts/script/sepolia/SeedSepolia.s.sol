@@ -48,7 +48,7 @@ contract SeedSepolia is Script {
         }
         int24[] memory strikes = SeedLib.sellGridPuts(
             pp,
-            ICollateralTracker(router.CT_USDC()),
+            ICollateralTracker(router.CT_QUOTE()),
             seller,
             usdc,
             params.gridSpacing,
