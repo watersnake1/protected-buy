@@ -1,4 +1,4 @@
-import { encodeAbiParameters } from 'viem'
+import { encodeAbiParameters, parseUnits } from 'viem'
 import { useReadContract } from 'wagmi'
 import { POOL_FEE, quoterAbi, ROUTER, routerAbi, sfpmAbi, TARGET_CHAIN_ID, TICK_SPACING } from '../config/contracts'
 import { useMarketConfig } from '../config/market'
@@ -19,6 +19,26 @@ const ASSUMED_MAX_SPREAD = 9
 const RUNGS = [10_000, 7500, 5000, 2500]
 
 export type BuyQuote = ReturnType<typeof useBuyQuote>
+
+/** The buy form's inputs that shape the quote, shared by the buy panel and the P&L chart. */
+export interface BuyDraft {
+  amount: string
+  floorBps: number
+  reservePct: string
+}
+
+export const DEFAULT_DRAFT: BuyDraft = { amount: '1000', floorBps: 9000, reservePct: '5' }
+
+/** USDC in (6 dp) and reserve (bps) for a draft; 0 when a field doesn't parse. */
+export function draftArgs(d: BuyDraft): { usdcIn: bigint; reserveBps: number } {
+  let usdcIn = 0n
+  try {
+    usdcIn = d.amount.trim() ? parseUnits(d.amount.trim(), 6) : 0n
+  } catch {
+    usdcIn = 0n
+  }
+  return { usdcIn, reserveBps: Math.round(Number(d.reservePct) * 100) || 0 }
+}
 
 /** Off-chain preview of protectedBuy: replicates the router's reserve split, strike choice and coverage ladder. */
 export function useBuyQuote(usdcIn: bigint, floorBps: number, reserveBps: number, params?: RouterParams) {
@@ -82,6 +102,14 @@ export function useBuyQuote(usdcIn: bigint, floorBps: number, reserveBps: number
       : undefined
   const reserveEthShare = BigInt(10_000 - (params?.usdcReserveShareBps ?? 5000))
   const reserveEth = ethOut === undefined ? undefined : (ethOut * BigInt(reserveBps) * reserveEthShare) / 100_000_000n
+  const insuranceFeeEth =
+    ethOut !== undefined && params ? (ethOut * BigInt(params.insuranceFeeBps)) / 10_000n : undefined
+  const floorPrice = strike === undefined ? undefined : tickToEthPrice(strike)
+  // Panoptic's commission (~3 bps of the notional at the strike) + the router's insurance fee
+  const feesUsd =
+    ethOutNum !== undefined && floorPrice !== undefined && insuranceFeeEth !== undefined && tickAfter !== undefined
+      ? ethOutNum * floorPrice * 0.0003 + toEth(insuranceFeeEth) * tickToEthPrice(tickAfter)
+      : undefined
 
   return {
     isLoading: quote.isLoading,
@@ -91,12 +119,13 @@ export function useBuyQuote(usdcIn: bigint, floorBps: number, reserveBps: number
     ethOut,
     reserveEth,
     ethToWallet: ethOut !== undefined && reserveEth !== undefined ? ethOut - reserveEth : undefined,
-    insuranceFeeEth: ethOut !== undefined && params ? (ethOut * BigInt(params.insuranceFeeBps)) / 10_000n : undefined,
+    insuranceFeeEth,
+    feesUsd,
     tickAfter,
     strike,
     tickLower,
     tickUpper,
-    floorPrice: strike === undefined ? undefined : tickToEthPrice(strike),
+    floorPrice,
     /** Highest ETH price at which the put has value (top of the chunk) */
     rangeTopPrice: tickLower === undefined ? undefined : tickToEthPrice(tickLower),
     /** Below this ETH price the put pays like a vanilla put */

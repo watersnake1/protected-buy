@@ -18,7 +18,7 @@ contracts/          Foundry project (Solidity 0.8.26, Cancun, via-IR)
   deployments/      deployed addresses per network
   lib/              git submodules (see below)
 frontend/           Vite + React 19 + TypeScript, wagmi 3 / viem, Tailwind 4
-  src/components/   BuyPanel, PositionsPanel (unwind / claim / top up), MarketStrip, ConnectButton
+  src/components/   BuyPanel, PositionsPanel (unwind, optionally selling the ETH / claim / top up), PnlChart, MarketStrip, ConnectButton
   src/hooks/        market data, buy quote, position discovery, transactions
   src/lib/math.ts   strike and price math (mirrors contracts/src/libraries/BucketLib.sol)
   src/generated/    typed ABIs and hooks from the Foundry build (git-ignored; `pnpm codegen`)

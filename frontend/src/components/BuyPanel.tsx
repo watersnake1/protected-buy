@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { erc20Abi, parseUnits } from 'viem'
+import { erc20Abi } from 'viem'
 import { useConnection, useReadContracts } from 'wagmi'
 import { MAX_SPREAD_LIMIT, MAX_TICK, ROUTER, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
 import { useMarketConfig } from '../config/market'
-import { useBuyQuote } from '../hooks/useBuyQuote'
+import { draftArgs, useBuyQuote, type BuyDraft } from '../hooks/useBuyQuote'
 import { useMarket } from '../hooks/useMarket'
 import { useRouterState } from '../hooks/useRouter'
 import { useTx } from '../hooks/useTx'
@@ -18,22 +18,22 @@ const MODES = [
   { value: 0, label: 'None', help: 'After a payout, keep the payout and stay unprotected.' },
 ]
 
-export function BuyPanel() {
+export function BuyPanel({ draft, onDraft }: { draft: BuyDraft; onDraft: (d: BuyDraft) => void }) {
   const { address, chainId } = useConnection()
   const { params, paused } = useRouterState()
   const m = useMarketConfig()
   const market = useMarket()
   const tx = useTx()
 
-  const [amount, setAmount] = useState('1000')
-  const [floorBps, setFloorBps] = useState(9000)
-  const [reservePct, setReservePct] = useState('5')
+  const { amount, floorBps, reservePct } = draft
+  const setAmount = (amount: string) => onDraft({ ...draft, amount })
+  const setFloorBps = (floorBps: number) => onDraft({ ...draft, floorBps })
+  const setReservePct = (reservePct: string) => onDraft({ ...draft, reservePct })
   const [minCoverageBps, setMinCoverageBps] = useState(5000)
   const [mode, setMode] = useState(1)
   const [slippagePct, setSlippagePct] = useState('0.5')
 
-  const usdcIn = safeParse(amount, 6)
-  const reserveBps = Math.round(Number(reservePct) * 100) || 0
+  const { usdcIn, reserveBps } = draftArgs(draft)
   const slippageBps = Math.round(Number(slippagePct) * 100) || 0
   const q = useBuyQuote(usdcIn, floorBps, reserveBps, params)
 
@@ -206,11 +206,7 @@ export function BuyPanel() {
             />
             <Row
               label="Fees"
-              value={
-                ethOut !== undefined && q.floorPrice && q.insuranceFeeEth !== undefined
-                  ? `≈ ${fmtUsd(ethOut * q.floorPrice * 0.0003 + toEth(q.insuranceFeeEth) * (market.price ?? 0))}`
-                  : '…'
-              }
+              value={q.feesUsd === undefined ? '…' : `≈ ${fmtUsd(q.feesUsd)}`}
               hint="commission + insurance"
             />
           </div>
@@ -245,12 +241,4 @@ export function BuyPanel() {
       </div>
     </Card>
   )
-}
-
-function safeParse(v: string, decimals: number): bigint {
-  try {
-    return v.trim() ? parseUnits(v.trim(), decimals) : 0n
-  } catch {
-    return 0n
-  }
 }

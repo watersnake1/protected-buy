@@ -16,7 +16,7 @@ import { useMarket } from '../hooks/useMarket'
 import { useOwnedPositions, type PositionData } from '../hooks/usePositions'
 import { useRouterState } from '../hooks/useRouter'
 import { useTx } from '../hooks/useTx'
-import { fmtNum, fmtPct, fmtUsd, halfRange, putIntrinsicUsd, tickToEthPrice, toEth, toUsdc } from '../lib/math'
+import { fmtNum, fmtPct, fmtUsd, halfRange, rangePutValueUsd, tickToEthPrice, toEth, toUsdc } from '../lib/math'
 import { Badge, Button, Card, Field, inputClass, Notice, Segmented, Stat, TxStatusLine } from './ui'
 
 const MODE_LABEL = ['None', 'Trailing', 'Fixed floor']
@@ -68,8 +68,10 @@ function PositionCard({ p }: { p: PositionData }) {
   const strikePrice = strike === undefined ? undefined : tickToEthPrice(strike)
   const half = params ? halfRange(params.width, TICK_SPACING) : undefined
   const rangeBottom = strike !== undefined && half !== undefined ? tickToEthPrice(strike + half) : undefined
+  const rangeTop = strike !== undefined && half !== undefined ? tickToEthPrice(strike - half) : undefined
   const hedged = p.bucket?.status === 1
-  const intrinsic = hedged && strikePrice && price ? putIntrinsicUsd(notional, strikePrice, price) : 0
+  const intrinsic =
+    hedged && rangeBottom && rangeTop && price ? rangePutValueUsd(notional, rangeBottom, rangeTop, price) : 0
   const equity = toEth(p.equityEth)
   const maintenance = toEth(p.maintenanceEth)
   const health = maintenance > 0 ? equity / maintenance : undefined
@@ -186,7 +188,8 @@ function UnwindForm({ p, intrinsicUsd, onDone }: { p: PositionData; intrinsicUsd
   const market = useMarket()
   const tx = useTx()
   const [pct, setPct] = useState(100)
-  const [mode, setMode] = useState<0 | 1>(0)
+  const [sellEth, setSellEth] = useState(false)
+  const mode = sellEth ? 1 : 0
   const ethBalance = useBalance({ address, chainId: TARGET_CHAIN_ID })
   const m = useMarketConfig()
 
@@ -238,32 +241,53 @@ function UnwindForm({ p, intrinsicUsd, onDone }: { p: PositionData; intrinsicUsd
           options={[25, 50, 75, 100].map((v) => ({ value: v, label: `${v}%` }))}
         />
       </Field>
-      <Field label="Close as">
-        <Segmented
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: 0 as const, label: 'Keep my ETH' },
-            { value: 1 as const, label: 'Sell & close' },
-          ]}
+      <label
+        className={`flex cursor-pointer gap-3 rounded-lg border p-3 text-sm transition ${
+          sellEth
+            ? 'border-neutral-900 bg-white dark:border-neutral-300 dark:bg-neutral-900'
+            : 'border-neutral-200 dark:border-neutral-800'
+        }`}
+      >
+        <input
+          type="checkbox"
+          className="mt-0.5 h-4 w-4 shrink-0 accent-neutral-900 dark:accent-white"
+          checked={sellEth}
+          onChange={(e) => setSellEth(e.target.checked)}
         />
-      </Field>
-      {mode === 0 ? (
+        <span>
+          <span className="font-medium">Also sell the ETH I bought</span>
+          <span className="block text-neutral-600 dark:text-neutral-400">
+            Sends {fmtNum(toEth(amount))} ETH from your wallet, the amount this closes, and sells it in the same
+            transaction. Everything comes back as USDC.
+            {ethBalance.data !== undefined && ` Wallet: ${fmtNum(toEth(ethBalance.data.value))} ETH.`}
+          </span>
+        </span>
+      </label>
+      {!sellEth ? (
         <p className="text-sm text-neutral-600 dark:text-neutral-400">
           Closes the put and returns your share of the reserve{putBack > 0 ? ' plus the put’s value' : ''}: about{' '}
           <strong>{fmtUsd(reserveBack + putBack)}</strong> in ETH and USDC. The ETH you bought stays in your wallet.
         </p>
       ) : (
         <p className="text-sm text-neutral-600 dark:text-neutral-400">
-          You send <strong>{fmtNum(toEth(amount))} ETH</strong>. It is sold (or, if Panoptic is in safe mode, delivered
-          at the strike), the put is closed and everything comes back as USDC: at least{' '}
-          <strong>{fmtUsd(toUsdc(minUsdcOut))}</strong>, about{' '}
-          {fmtUsd(toUsdc(sellQuote.data?.[0] ?? 0n) + reserveBack + putBack)} expected.
+          Your ETH is sold (or, if Panoptic is in safe mode, delivered to the put at its strike), the put is closed and
+          the reserve is returned, all as USDC: about{' '}
+          <strong>{fmtUsd(toUsdc(sellQuote.data?.[0] ?? 0n) + reserveBack + putBack)}</strong>, at least{' '}
+          {fmtUsd(toUsdc(minUsdcOut))}.
         </p>
       )}
-      {notEnoughEth && <Notice>Your wallet holds less than {fmtNum(toEth(amount))} ETH.</Notice>}
+      {notEnoughEth && (
+        <Notice>
+          Your wallet holds {fmtNum(toEth(ethBalance.data!.value))} ETH; selling needs {fmtNum(toEth(amount))} ETH (part
+          of what you bought sits in the reserve and comes back with this). Close a smaller share, or keep your ETH.
+        </Notice>
+      )}
       <Button className="w-full" disabled={tx.busy || notEnoughEth || quoteMissing} onClick={unwind}>
-        {quoteMissing ? 'Fetching quote…' : `${mode === 0 ? 'Unwind' : 'Sell & close'} ${pct}%`}
+        {quoteMissing
+          ? 'Fetching quote…'
+          : sellEth
+            ? `Close ${pct}% and sell ${fmtNum(toEth(amount))} ETH`
+            : `Close ${pct}%, keep my ETH`}
       </Button>
       <TxStatusLine status={tx.status} error={tx.error} hash={tx.hash} />
     </div>

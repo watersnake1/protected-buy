@@ -54,9 +54,21 @@ export function liquidityToEth(liquidity: bigint, tickLower: number, tickUpper: 
   return (Number(liquidity) * (sqrtU - sqrtL)) / 1e18
 }
 
-/** Intrinsic value (USD) of `notionalEth` of puts struck at `strikePrice` with ETH at `price`. */
-export function putIntrinsicUsd(notionalEth: number, strikePrice: number, price: number): number {
-  return Math.max(0, strikePrice - price) * notionalEth
+/**
+ * Value (USD) of a long Panoptic put of `notionalEth` over the price range [priceLow, priceHigh], with ETH at `price`.
+ *
+ * The put borrows Uniswap liquidity that was all USDC when minted (the range sits below the price) and owes it back as
+ * it is now. Above the range it is worth nothing; below it pays like a vanilla put struck at the range's geometric
+ * mean (the strike tick); inside the range it follows the liquidity curve, a little above the vanilla payoff.
+ */
+export function rangePutValueUsd(notionalEth: number, priceLow: number, priceHigh: number, price: number): number {
+  const strike = Math.sqrt(priceLow * priceHigh)
+  if (price >= priceHigh) return 0
+  if (price <= priceLow) return notionalEth * (strike - price)
+  const L = notionalEth / (1 / Math.sqrt(priceLow) - 1 / Math.sqrt(priceHigh))
+  const usdc = L * (Math.sqrt(price) - Math.sqrt(priceLow))
+  const eth = L * (1 / Math.sqrt(price) - 1 / Math.sqrt(priceHigh))
+  return notionalEth * strike - (usdc + eth * price)
 }
 
 /** Split a Panoptic LeftRight uint256 into [right (token0), left (token1)]. */
