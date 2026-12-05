@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Script, console2} from "forge-std/Script.sol";
+import {console2} from "forge-std/Script.sol";
+import {DeployScript} from "../DeployScript.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
 import {IUniswapV3Pool} from "univ3-core/interfaces/IUniswapV3Pool.sol";
@@ -17,9 +18,9 @@ import {SepoliaAddresses as S} from "src/libraries/SepoliaAddresses.sol";
 ///           GUARDIAN (may pause new entries; default: MULTISIG)
 ///           TIMELOCK_DELAY (seconds; default 1 hour on testnet, mainnet uses 48 hours)
 ///           UPGRADE_DELAY (seconds; default 2 hours on testnet, mainnet uses 7 days)
-///           DEPLOYMENTS_FILE (default deployments/sepolia-router.json)
+///           DEPLOYMENTS_FILE (default deployments/sepolia-router.json; .fork.json when not broadcasting to Sepolia)
 ///      forge script script/sepolia/DeployRouterSepolia.s.sol --rpc-url sepolia --account deployer --broadcast --verify
-contract DeployRouterSepolia is Script {
+contract DeployRouterSepolia is DeployScript {
     function run()
         external
         returns (DeployLib.Deployment memory d, TimelockController timelock, TimelockController upgradeTimelock)
@@ -48,6 +49,7 @@ contract DeployRouterSepolia is Script {
         });
         d = DeployLib.deploy(venue, address(timelock), guardian, address(upgradeTimelock), DeployLib.defaultParams());
         vm.stopBroadcast();
+        DeployLib.check(d, address(timelock), guardian, address(upgradeTimelock));
 
         string memory k = "router";
         vm.serializeUint(k, "chainId", block.chainid);
@@ -60,7 +62,7 @@ contract DeployRouterSepolia is Script {
         vm.serializeAddress(k, "userModule", d.modules.user);
         vm.serializeAddress(k, "viewModule", d.modules.view_);
         string memory json = vm.serializeAddress(k, "router", address(d.router));
-        string memory out = vm.envOr("DEPLOYMENTS_FILE", string("deployments/sepolia-router.json"));
+        string memory out = _recordFile("DEPLOYMENTS_FILE", "sepolia-router");
         vm.writeJson(json, out);
 
         console2.log("ProtectedBuyRouter", address(d.router));

@@ -14,7 +14,8 @@ contracts/          Foundry project (Solidity 0.8.26, Cancun, via-IR)
   test/unit/        library unit tests
   test/fork/        mainnet-fork tests against the live Panoptic market (skip when MAINNET_RPC_URL is unset)
   script/           Deploy.s.sol (mainnet: router, 48 h params timelock, 7 d upgrade timelock), DeployLib.sol,
-                    UpgradeModules.s.sol, SeedLib.sol, DevSetup.s.sol (anvil fork), sepolia/ (Panoptic + router + seeding)
+                    UpgradeModules.s.sol + ExecuteUpgrade.s.sol (module upgrades), SeedLib.sol, DevSetup.s.sol
+                    (anvil fork), sepolia/ (Panoptic + router + seeding)
   deployments/      deployed addresses per network
   lib/              git submodules (see below)
 frontend/           Vite + React 19 + TypeScript, wagmi 3 / viem, Tailwind 4
@@ -77,7 +78,15 @@ pnpm deploy:sepolia --dry-run --steps panoptic,router,seed    # terminal 2
 # then for real (broadcasts, verifies on Etherscan)
 pnpm deploy:sepolia                       # steps 1 and 2
 pnpm deploy:sepolia --steps seed          # step 3: spends SEED_ETH (default 1) Sepolia ETH
+
+# replace the router's modules (after `pnpm check:layout`): deploy and schedule, then install after UPGRADE_DELAY
+pnpm deploy:sepolia --steps upgrade
+pnpm deploy:sepolia --steps upgrade-execute   # dry runs skip the fork's clock ahead
 ```
+
+The upgrade steps need the deployer to be the upgrader timelock's proposer and executor, which it is unless `MULTISIG`
+was set. The pending upgrade is recorded in `contracts/deployments/sepolia-upgrade.json`; `upgrade-execute` writes the
+new module addresses into `sepolia-router.json`.
 
 Addresses are recorded in `contracts/deployments/sepolia-panoptic.json` and `sepolia-router.json`; dry runs write
 `*.fork.json` files and `contracts/broadcast-fork/` instead (both git-ignored). The script for each step documents its
@@ -145,12 +154,20 @@ Mainnet addresses live in `contracts/src/libraries/MainnetAddresses.sol`, mirror
 
 `script/Deploy.s.sol` deploys the swap adapter, the four modules and the router. Parameters are owned by a 48-hour
 `TimelockController`, and module upgrades by a separate 7-day one. `MULTISIG` (required) is the proposer, executor and
-canceller of both; `GUARDIAN` (optional, defaults to `MULTISIG`) can pause new entries. Use an encrypted keystore, not a private key in `.env`:
+canceller of both, and must be a contract such as a Safe (`ALLOW_EOA_MULTISIG=true` overrides that, for rehearsals).
+`GUARDIAN` (optional, defaults to `MULTISIG`) can pause new entries. The script checks the wiring after deploying and
+records the addresses in `contracts/deployments/mainnet.json`. Use an encrypted keystore, not a private key in `.env`:
 
 ```sh
 cast wallet import deployer --interactive
-cd contracts && MULTISIG=0x... forge script script/Deploy.s.sol --rpc-url mainnet --account deployer --broadcast --verify
+cd contracts
+MULTISIG=0xSafe... forge script script/Deploy.s.sol --rpc-url mainnet                  # rehearse (simulation only)
+MULTISIG=0xSafe... forge script script/Deploy.s.sol --rpc-url mainnet --account deployer --broadcast --verify
 ```
+
+Simulations, and runs against anvil, record to `deployments/*.fork.json` (git-ignored), never to the real record. To
+rehearse the whole thing with transactions, broadcast to `pnpm anvil:fork` (`--rpc-url anvil --unlocked --sender
+<anvil account>`, `MULTISIG=<that account> ALLOW_EOA_MULTISIG=true`).
 
 ### Upgrading the modules
 
@@ -159,7 +176,28 @@ timelock, and the router keeps its positions, collateral and receipts. See `docs
 rules.
 
 ```sh
-cd contracts && ROUTER=0x... forge script script/UpgradeModules.s.sol --rpc-url mainnet --account deployer --broadcast --verify
-# prints the `schedule` call for the upgrader timelock; the multisig schedules it, then executes it after 7 days
-pnpm check:layout        # before any upgrade: storage must only grow (CI runs this too)
+pnpm check:layout        # first: storage must only grow (CI runs this too)
+cd contracts
+ROUTER=0x... SALT=0x...01 forge script script/UpgradeModules.s.sol --rpc-url mainnet --account deployer --broadcast --verify
+```
+
+This deploys the new modules and writes `deployments/mainnet-upgrade.json`. That file has:
+- `scheduleCalldata`: the Safe sends it to the upgrader timelock (`upgrader`).
+- `executeCalldata`: the Safe sends it there once the 7 days are up.
+- `operationId`: to track the proposal.
+
+Use a new `SALT` for each upgrade. Holders can see the scheduled operation and leave during the delay. After the
+Safe has executed the upgrade, check it and record the new modules:
+
+```sh
+DEPLOYMENTS_FILE=deployments/mainnet.json forge script script/ExecuteUpgrade.s.sol --rpc-url mainnet
+```
+
+When the broadcaster can propose and execute itself (Sepolia, or a rehearsal on anvil), `SCHEDULE=true` makes
+`UpgradeModules` schedule the upgrade, and `ExecuteUpgrade` with `--broadcast` executes it. When the broadcaster is
+the router's upgrader itself (`pnpm dev:setup` routers), `UpgradeModules` installs the modules at once:
+
+```sh
+cd contracts && ROUTER=<router from frontend/.env.local> forge script script/UpgradeModules.s.sol --rpc-url anvil \
+  --broadcast --unlocked --sender 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 ```

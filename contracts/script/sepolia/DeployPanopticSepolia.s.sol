@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Script, console2} from "forge-std/Script.sol";
+import {console2} from "forge-std/Script.sol";
+import {DeployScript} from "../DeployScript.sol";
 import {IUniswapV3Factory} from "univ3-core/interfaces/IUniswapV3Factory.sol";
 
 import {PanopticFactoryV3} from "panoptic/PanopticFactoryV3.sol";
@@ -27,10 +28,10 @@ import {SepoliaAddresses as S} from "src/libraries/SepoliaAddresses.sol";
 ///      This script must not import the router: Panoptic compiles without via-IR, the router needs it.
 ///
 ///      Env: PANOPTIC_ADMIN (guardian admin, treasurer and risk-engine proxy owner; default: the deployer)
-///           DEPLOYMENTS_FILE (default deployments/sepolia-panoptic.json)
+///           DEPLOYMENTS_FILE (default deployments/sepolia-panoptic.json; .fork.json when not broadcasting to Sepolia)
 ///      forge script script/sepolia/DeployPanopticSepolia.s.sol --rpc-url sepolia --account deployer --broadcast
 /// --verify
-contract DeployPanopticSepolia is Script {
+contract DeployPanopticSepolia is DeployScript {
     struct Out {
         address sfpm;
         address guardian;
@@ -134,7 +135,7 @@ contract DeployPanopticSepolia is Script {
         vm.serializeAddress(k, "ctUsdc", o.ctUsdc);
         vm.serializeAddress(k, "ctWeth", o.ctWeth);
         string memory json = vm.serializeAddress(k, "panopticPool", o.panopticPool);
-        string memory path = vm.envOr("DEPLOYMENTS_FILE", string("deployments/sepolia-panoptic.json"));
+        string memory path = _recordFile("DEPLOYMENTS_FILE", "sepolia-panoptic");
         vm.writeJson(json, path);
         console2.log("PanopticPool (USDC/WETH 5 bps, v3)", o.panopticPool);
         console2.log("written to", path);

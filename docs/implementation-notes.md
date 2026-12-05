@@ -119,14 +119,21 @@ The spec makes core logic non-upgradeable. The implementation keeps the router f
 - **Cost.**
   - Per call: about 5k gas for the table lookup and the extra module load (≈0.4% of a 1.2M-gas buy).
   - Per upgrade: modules carry their market's addresses as immutables, so each router needs its own new set, about 15–18M gas.
-- **Procedure.**
-  1. `script/UpgradeModules.s.sol` (env `ROUTER`) deploys the modules and prints the timelock `schedule` call.
-  2. The multisig schedules it, then executes it after 7 days.
-  3. Upgrades that change state ship a migration contract, passed instead of `address(0)`.
+- **Procedure** (README *Upgrading the modules*):
+  1. `script/UpgradeModules.s.sol` (env `ROUTER`, `SALT`) deploys the modules. It records the proposal in `deployments/<chain>-upgrade.json`, including the Safe's `scheduleCalldata` and `executeCalldata`.
+  2. The multisig schedules the proposal, then executes it after 7 days.
+  3. `script/ExecuteUpgrade.s.sol` checks the router's routes and records the new modules. It can also execute the proposal itself when the broadcaster is an executor (Sepolia: `pnpm deploy:sepolia --steps upgrade` then `upgrade-execute`).
+  4. Upgrades that change state ship a migration contract and their own `setModules` call; `UpgradeModules` covers plain replacements.
+
+  Rehearsed on an anvil mainnet fork: deploy, schedule, an early execute refused, execute after 7 days, and the record updated. A second rehearsal installed new modules under a `pnpm dev:setup` router holding open positions, and the frontend worked unchanged: the positions read the same, and a new buy and a sell-and-close went through.
 
 ## 6. Deployments
 
 - **Mainnet** (`script/Deploy.s.sol`): router stack on the live market, owned by a 48-hour `TimelockController`, with a 7-day `TimelockController` as upgrader. Simulated against a mainnet fork (≈22.8M gas for both timelocks, the adapter, four modules and the router); not broadcast yet.
+  - It refuses a `MULTISIG` without code, unless `ALLOW_EOA_MULTISIG=true`.
+  - After deploying it checks roles, delays and every route.
+  - It records `deployments/mainnet.json`.
+- **Records.** Deploy scripts write `deployments/<name>.json` only on a real broadcast. Simulations and anvil runs write `<name>.fork.json` (git-ignored), so a dry run can no longer overwrite a real record, as one did to `sepolia-panoptic.json`. An explicit `DEPLOYMENTS_FILE` still wins.
 - **The Sepolia router predates upgradable modules.** It cannot be converted: redeploy it (`pnpm deploy:sepolia --steps router`) to get an upgradable one.
 - **Sepolia** (`script/sepolia/`, `pnpm deploy:sepolia`): Panoptic has no usable v3 market on Sepolia, only Uniswap v4 test markets (native-ETH ones with prices pinned at the max tick, and two near-empty WETH ones). So the Sepolia deployment:
   - deploys Panoptic V2 core for v3 pools, with mainnet's live risk parameters;

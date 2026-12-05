@@ -10,7 +10,7 @@ import {UserModule} from "src/router/UserModule.sol";
 import {KeeperModule} from "src/router/KeeperModule.sol";
 import {ViewModule} from "src/router/ViewModule.sol";
 import {SwapAdapterV3Direct} from "src/adapters/SwapAdapterV3Direct.sol";
-import {IProtectedBuyRouter, IProtectedBuyRouterTypes} from "src/interfaces/IProtectedBuyRouter.sol";
+import {IProtectedBuyRouter, IProtectedBuyRouterTypes, IRouterModule} from "src/interfaces/IProtectedBuyRouter.sol";
 import {IPanopticPool} from "src/interfaces/IPanoptic.sol";
 import {IWETH} from "src/interfaces/IWETH.sol";
 import {MainnetAddresses as M} from "src/libraries/MainnetAddresses.sol";
@@ -114,6 +114,32 @@ library DeployLib {
     function others(Modules memory m) internal pure returns (address[] memory list) {
         list = new address[](3);
         (list[0], list[1], list[2]) = (m.buy, m.user, m.view_);
+    }
+
+    /// @notice Revert unless `d.router` is wired as intended: roles, and every module serving its functions.
+    function check(Deployment memory d, address owner, address guardian, address upgrader) internal view {
+        ProtectedBuyRouter r = d.router;
+        require(r.owner() == owner, "DeployLib: owner");
+        require(r.guardian() == guardian, "DeployLib: guardian");
+        require(r.upgrader() == upgrader, "DeployLib: upgrader");
+        require(address(r.swapAdapter()) == address(d.adapter), "DeployLib: swap adapter");
+        checkModules(r, d.modules);
+    }
+
+    /// @notice Revert unless `router` routes to exactly the modules `m` (after a deployment or an upgrade).
+    function checkModules(ProtectedBuyRouter router, Modules memory m) internal view {
+        require(router.keeperModule() == m.keeper, "DeployLib: keeper module");
+        address[4] memory mods = [m.keeper, m.buy, m.user, m.view_];
+        uint256 total;
+        for (uint256 i; i < 4; i++) {
+            bytes4[] memory sels = IRouterModule(mods[i]).routedSelectors();
+            for (uint256 j; j < sels.length; j++) {
+                require(router.moduleOf(sels[j]) == mods[i], "DeployLib: route");
+            }
+            total += sels.length;
+        }
+        (bytes4[] memory routed,) = router.routes();
+        require(routed.length == total, "DeployLib: extra routes");
     }
 
     /// @notice Calldata of the router's `setModules` for `m`, with no migration: what the upgrader timelock schedules.
