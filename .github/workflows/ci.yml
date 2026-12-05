@@ -18,6 +18,8 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
       - run: forge fmt --check
       - run: forge build --sizes
+      - name: Storage layout stays upgrade-compatible
+        run: node ../scripts/check-storage-layout.mjs
       - name: Tests (fork tests skip without MAINNET_RPC_URL)
         run: forge test -vvv
         env:

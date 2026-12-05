@@ -364,9 +364,9 @@ contract ProtectedBuyRouterForkTest is RouterForkBase {
         router.setParams(p);
         // modules refuse direct calls
         vm.expectRevert(T.NotDelegated.selector);
-        IProtectedBuyRouter(dep.userModule).topUp{value: 1}(1);
+        IProtectedBuyRouter(dep.modules.user).topUp{value: 1}(1);
         vm.expectRevert(T.NotDelegated.selector);
-        IProtectedBuyRouter(dep.keeperModule).checkpoint(1);
+        IProtectedBuyRouter(dep.modules.keeper).checkpoint(1);
     }
 
     // ------------------------------------------------------------------ helpers

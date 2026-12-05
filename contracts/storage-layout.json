@@ -1,0 +1,640 @@
+{
+  "storage": [
+    {
+      "label": "_balances",
+      "slot": 0,
+      "offset": 0,
+      "type": "t_mapping(t_address,t_mapping(t_uint256,t_uint256))"
+    },
+    {
+      "label": "_operatorApprovals",
+      "slot": 1,
+      "offset": 0,
+      "type": "t_mapping(t_address,t_mapping(t_address,t_bool))"
+    },
+    {
+      "label": "_allowances",
+      "slot": 2,
+      "offset": 0,
+      "type": "t_mapping(t_address,t_mapping(t_address,t_mapping(t_uint256,t_uint256)))"
+    },
+    {
+      "label": "_params",
+      "slot": 3,
+      "offset": 0,
+      "type": "t_struct(Params)_storage"
+    },
+    {
+      "label": "owner",
+      "slot": 5,
+      "offset": 0,
+      "type": "t_address"
+    },
+    {
+      "label": "guardian",
+      "slot": 6,
+      "offset": 0,
+      "type": "t_address"
+    },
+    {
+      "label": "entriesPaused",
+      "slot": 6,
+      "offset": 20,
+      "type": "t_bool"
+    },
+    {
+      "label": "swapAdapter",
+      "slot": 7,
+      "offset": 0,
+      "type": "t_contract(ISwapAdapter)"
+    },
+    {
+      "label": "_buckets",
+      "slot": 8,
+      "offset": 0,
+      "type": "t_array(t_struct(Bucket)_storage)dyn_storage"
+    },
+    {
+      "label": "liveBucketAt",
+      "slot": 9,
+      "offset": 0,
+      "type": "t_mapping(t_int24,t_uint32)"
+    },
+    {
+      "label": "liveBucketCount",
+      "slot": 10,
+      "offset": 0,
+      "type": "t_uint256"
+    },
+    {
+      "label": "_positionList",
+      "slot": 11,
+      "offset": 0,
+      "type": "t_array(t_userDefinedValueType(TokenId))dyn_storage"
+    },
+    {
+      "label": "_legs",
+      "slot": 12,
+      "offset": 0,
+      "type": "t_mapping(t_userDefinedValueType(TokenId),t_struct(Leg)_storage)"
+    },
+    {
+      "label": "_positions",
+      "slot": 13,
+      "offset": 0,
+      "type": "t_mapping(t_uint256,t_struct(Position)_storage)"
+    },
+    {
+      "label": "ownerOf",
+      "slot": 14,
+      "offset": 0,
+      "type": "t_mapping(t_uint256,t_address)"
+    },
+    {
+      "label": "nextPositionId",
+      "slot": 15,
+      "offset": 0,
+      "type": "t_uint256"
+    },
+    {
+      "label": "insurance",
+      "slot": 16,
+      "offset": 0,
+      "type": "t_array(t_int256)2_storage"
+    },
+    {
+      "label": "_lastShares",
+      "slot": 18,
+      "offset": 0,
+      "type": "t_array(t_uint256)2_storage"
+    },
+    {
+      "label": "_upgrader",
+      "slot": 20,
+      "offset": 0,
+      "type": "t_address"
+    },
+    {
+      "label": "_keeperModule",
+      "slot": 21,
+      "offset": 0,
+      "type": "t_address"
+    },
+    {
+      "label": "_moduleOf",
+      "slot": 22,
+      "offset": 0,
+      "type": "t_mapping(t_bytes4,t_address)"
+    },
+    {
+      "label": "_routedSelectors",
+      "slot": 23,
+      "offset": 0,
+      "type": "t_array(t_bytes4)dyn_storage"
+    }
+  ],
+  "types": {
+    "t_address": {
+      "label": "address",
+      "encoding": "inplace",
+      "numberOfBytes": 20
+    },
+    "t_array(t_bytes4)dyn_storage": {
+      "label": "bytes4[]",
+      "encoding": "dynamic_array",
+      "numberOfBytes": 32,
+      "base": "t_bytes4"
+    },
+    "t_array(t_int256)2_storage": {
+      "label": "int256[2]",
+      "encoding": "inplace",
+      "numberOfBytes": 64,
+      "base": "t_int256"
+    },
+    "t_array(t_int256)4_storage": {
+      "label": "int256[4]",
+      "encoding": "inplace",
+      "numberOfBytes": 128,
+      "base": "t_int256"
+    },
+    "t_array(t_struct(Bucket)_storage)dyn_storage": {
+      "label": "struct RouterBase.Bucket[]",
+      "encoding": "dynamic_array",
+      "numberOfBytes": 32,
+      "base": "t_struct(Bucket)_storage"
+    },
+    "t_array(t_uint128)3_storage": {
+      "label": "uint128[3]",
+      "encoding": "inplace",
+      "numberOfBytes": 64,
+      "base": "t_uint128"
+    },
+    "t_array(t_uint128)4_storage": {
+      "label": "uint128[4]",
+      "encoding": "inplace",
+      "numberOfBytes": 64,
+      "base": "t_uint128"
+    },
+    "t_array(t_uint256)2_storage": {
+      "label": "uint256[2]",
+      "encoding": "inplace",
+      "numberOfBytes": 64,
+      "base": "t_uint256"
+    },
+    "t_array(t_userDefinedValueType(TokenId))dyn_storage": {
+      "label": "TokenId[]",
+      "encoding": "dynamic_array",
+      "numberOfBytes": 32,
+      "base": "t_userDefinedValueType(TokenId)"
+    },
+    "t_bool": {
+      "label": "bool",
+      "encoding": "inplace",
+      "numberOfBytes": 1
+    },
+    "t_bytes4": {
+      "label": "bytes4",
+      "encoding": "inplace",
+      "numberOfBytes": 4
+    },
+    "t_contract(ISwapAdapter)": {
+      "label": "contract ISwapAdapter",
+      "encoding": "inplace",
+      "numberOfBytes": 20
+    },
+    "t_enum(BucketStatus)": {
+      "label": "enum IProtectedBuyRouterTypes.BucketStatus",
+      "encoding": "inplace",
+      "numberOfBytes": 1
+    },
+    "t_enum(RehedgeMode)": {
+      "label": "enum IProtectedBuyRouterTypes.RehedgeMode",
+      "encoding": "inplace",
+      "numberOfBytes": 1
+    },
+    "t_int24": {
+      "label": "int24",
+      "encoding": "inplace",
+      "numberOfBytes": 3
+    },
+    "t_int256": {
+      "label": "int256",
+      "encoding": "inplace",
+      "numberOfBytes": 32
+    },
+    "t_mapping(t_address,t_bool)": {
+      "label": "mapping(address => bool)",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_mapping(t_address,t_bool))": {
+      "label": "mapping(address => mapping(address => bool))",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_mapping(t_address,t_bool)"
+    },
+    "t_mapping(t_address,t_mapping(t_address,t_mapping(t_uint256,t_uint256)))": {
+      "label": "mapping(address => mapping(address => mapping(uint256 => uint256)))",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_mapping(t_address,t_mapping(t_uint256,t_uint256))"
+    },
+    "t_mapping(t_address,t_mapping(t_uint256,t_uint256))": {
+      "label": "mapping(address => mapping(uint256 => uint256))",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_mapping(t_uint256,t_uint256)"
+    },
+    "t_mapping(t_bytes4,t_address)": {
+      "label": "mapping(bytes4 => address)",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_bytes4",
+      "value": "t_address"
+    },
+    "t_mapping(t_int24,t_uint32)": {
+      "label": "mapping(int24 => uint32)",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_int24",
+      "value": "t_uint32"
+    },
+    "t_mapping(t_uint256,t_address)": {
+      "label": "mapping(uint256 => address)",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_uint256",
+      "value": "t_address"
+    },
+    "t_mapping(t_uint256,t_struct(Position)_storage)": {
+      "label": "mapping(uint256 => struct RouterBase.Position)",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_uint256",
+      "value": "t_struct(Position)_storage"
+    },
+    "t_mapping(t_uint256,t_uint256)": {
+      "label": "mapping(uint256 => uint256)",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_uint256",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_userDefinedValueType(TokenId),t_struct(Leg)_storage)": {
+      "label": "mapping(TokenId => struct RouterBase.Leg)",
+      "encoding": "mapping",
+      "numberOfBytes": 32,
+      "key": "t_userDefinedValueType(TokenId)",
+      "value": "t_struct(Leg)_storage"
+    },
+    "t_struct(Bucket)_storage": {
+      "label": "struct RouterBase.Bucket",
+      "encoding": "inplace",
+      "numberOfBytes": 608,
+      "members": [
+        {
+          "label": "strike",
+          "slot": 0,
+          "offset": 0,
+          "type": "t_int24"
+        },
+        {
+          "label": "width",
+          "slot": 0,
+          "offset": 3,
+          "type": "t_int24"
+        },
+        {
+          "label": "floorOffset",
+          "slot": 0,
+          "offset": 6,
+          "type": "t_int24"
+        },
+        {
+          "label": "status",
+          "slot": 0,
+          "offset": 9,
+          "type": "t_enum(BucketStatus)"
+        },
+        {
+          "label": "slotMask",
+          "slot": 0,
+          "offset": 10,
+          "type": "t_uint8"
+        },
+        {
+          "label": "mergeEpoch",
+          "slot": 0,
+          "offset": 11,
+          "type": "t_uint32"
+        },
+        {
+          "label": "successorTrailing",
+          "slot": 0,
+          "offset": 15,
+          "type": "t_uint32"
+        },
+        {
+          "label": "successorFixed",
+          "slot": 0,
+          "offset": 19,
+          "type": "t_uint32"
+        },
+        {
+          "label": "rehedgeCount",
+          "slot": 0,
+          "offset": 23,
+          "type": "t_uint32"
+        },
+        {
+          "label": "rehedgeWindowStart",
+          "slot": 1,
+          "offset": 0,
+          "type": "t_uint64"
+        },
+        {
+          "label": "legSize",
+          "slot": 2,
+          "offset": 0,
+          "type": "t_array(t_uint128)4_storage"
+        },
+        {
+          "label": "totalNotional",
+          "slot": 4,
+          "offset": 0,
+          "type": "t_uint128"
+        },
+        {
+          "label": "groupNotional",
+          "slot": 5,
+          "offset": 0,
+          "type": "t_array(t_uint128)3_storage"
+        },
+        {
+          "label": "accPremium",
+          "slot": 7,
+          "offset": 0,
+          "type": "t_array(t_int256)2_storage"
+        },
+        {
+          "label": "accPayout",
+          "slot": 9,
+          "offset": 0,
+          "type": "t_array(t_int256)2_storage"
+        },
+        {
+          "label": "trailingSnap",
+          "slot": 11,
+          "offset": 0,
+          "type": "t_array(t_int256)4_storage"
+        },
+        {
+          "label": "fixedSnap",
+          "slot": 15,
+          "offset": 0,
+          "type": "t_array(t_int256)4_storage"
+        }
+      ]
+    },
+    "t_struct(Leg)_storage": {
+      "label": "struct RouterBase.Leg",
+      "encoding": "inplace",
+      "numberOfBytes": 96,
+      "members": [
+        {
+          "label": "bucketId",
+          "slot": 0,
+          "offset": 0,
+          "type": "t_uint32"
+        },
+        {
+          "label": "index",
+          "slot": 0,
+          "offset": 4,
+          "type": "t_uint8"
+        },
+        {
+          "label": "acc0",
+          "slot": 0,
+          "offset": 5,
+          "type": "t_uint128"
+        },
+        {
+          "label": "acc1",
+          "slot": 1,
+          "offset": 0,
+          "type": "t_uint128"
+        },
+        {
+          "label": "pendingU",
+          "slot": 1,
+          "offset": 16,
+          "type": "t_uint128"
+        },
+        {
+          "label": "pendingE",
+          "slot": 2,
+          "offset": 0,
+          "type": "t_uint128"
+        }
+      ]
+    },
+    "t_struct(Params)_storage": {
+      "label": "struct IProtectedBuyRouterTypes.Params",
+      "encoding": "inplace",
+      "numberOfBytes": 64,
+      "members": [
+        {
+          "label": "minReserveBps",
+          "slot": 0,
+          "offset": 0,
+          "type": "t_uint16"
+        },
+        {
+          "label": "maxReserveBps",
+          "slot": 0,
+          "offset": 2,
+          "type": "t_uint16"
+        },
+        {
+          "label": "usdcReserveShareBps",
+          "slot": 0,
+          "offset": 4,
+          "type": "t_uint16"
+        },
+        {
+          "label": "insuranceFeeBps",
+          "slot": 0,
+          "offset": 6,
+          "type": "t_uint16"
+        },
+        {
+          "label": "maintenanceBps",
+          "slot": 0,
+          "offset": 8,
+          "type": "t_uint16"
+        },
+        {
+          "label": "minHealthBps",
+          "slot": 0,
+          "offset": 10,
+          "type": "t_uint16"
+        },
+        {
+          "label": "maxRehedgesPerWindow",
+          "slot": 0,
+          "offset": 12,
+          "type": "t_uint16"
+        },
+        {
+          "label": "rehedgeWindow",
+          "slot": 0,
+          "offset": 14,
+          "type": "t_uint32"
+        },
+        {
+          "label": "gridSpacing",
+          "slot": 0,
+          "offset": 18,
+          "type": "t_int24"
+        },
+        {
+          "label": "width",
+          "slot": 0,
+          "offset": 21,
+          "type": "t_int24"
+        },
+        {
+          "label": "keeperTickTolerance",
+          "slot": 0,
+          "offset": 24,
+          "type": "t_int24"
+        },
+        {
+          "label": "keeperBounty",
+          "slot": 1,
+          "offset": 0,
+          "type": "t_uint96"
+        },
+        {
+          "label": "liquidationBounty",
+          "slot": 1,
+          "offset": 12,
+          "type": "t_uint96"
+        }
+      ]
+    },
+    "t_struct(Position)_storage": {
+      "label": "struct RouterBase.Position",
+      "encoding": "inplace",
+      "numberOfBytes": 288,
+      "members": [
+        {
+          "label": "bucketId",
+          "slot": 0,
+          "offset": 0,
+          "type": "t_uint32"
+        },
+        {
+          "label": "legIndex",
+          "slot": 0,
+          "offset": 4,
+          "type": "t_uint8"
+        },
+        {
+          "label": "mergeEpoch",
+          "slot": 0,
+          "offset": 5,
+          "type": "t_uint32"
+        },
+        {
+          "label": "mode",
+          "slot": 0,
+          "offset": 9,
+          "type": "t_enum(RehedgeMode)"
+        },
+        {
+          "label": "floorBps",
+          "slot": 0,
+          "offset": 10,
+          "type": "t_uint16"
+        },
+        {
+          "label": "notional",
+          "slot": 0,
+          "offset": 12,
+          "type": "t_uint128"
+        },
+        {
+          "label": "shares",
+          "slot": 1,
+          "offset": 0,
+          "type": "t_array(t_int256)2_storage"
+        },
+        {
+          "label": "claimable",
+          "slot": 3,
+          "offset": 0,
+          "type": "t_array(t_int256)2_storage"
+        },
+        {
+          "label": "premSnap",
+          "slot": 5,
+          "offset": 0,
+          "type": "t_array(t_int256)2_storage"
+        },
+        {
+          "label": "paySnap",
+          "slot": 7,
+          "offset": 0,
+          "type": "t_array(t_int256)2_storage"
+        }
+      ]
+    },
+    "t_uint128": {
+      "label": "uint128",
+      "encoding": "inplace",
+      "numberOfBytes": 16
+    },
+    "t_uint16": {
+      "label": "uint16",
+      "encoding": "inplace",
+      "numberOfBytes": 2
+    },
+    "t_uint256": {
+      "label": "uint256",
+      "encoding": "inplace",
+      "numberOfBytes": 32
+    },
+    "t_uint32": {
+      "label": "uint32",
+      "encoding": "inplace",
+      "numberOfBytes": 4
+    },
+    "t_uint64": {
+      "label": "uint64",
+      "encoding": "inplace",
+      "numberOfBytes": 8
+    },
+    "t_uint8": {
+      "label": "uint8",
+      "encoding": "inplace",
+      "numberOfBytes": 1
+    },
+    "t_uint96": {
+      "label": "uint96",
+      "encoding": "inplace",
+      "numberOfBytes": 12
+    },
+    "t_userDefinedValueType(TokenId)": {
+      "label": "TokenId",
+      "encoding": "inplace",
+      "numberOfBytes": 32
+    }
+  }
+}

@@ -124,6 +124,8 @@ interface IProtectedBuyRouterTypes {
     event EntriesPauseSet(bool paused);
     event OwnerUpdated(address owner);
     event GuardianUpdated(address guardian);
+    event ModulesUpdated(address keeperModule, address[] modules, address migration);
+    event UpgraderUpdated(address upgrader);
 
     // ------------------------------------------------------------------ errors
 
@@ -147,6 +149,23 @@ interface IProtectedBuyRouterTypes {
     error NotHedgeable();
     error EthTransferFailed();
     error NotDelegated();
+    error UnknownFunction();
+    error InvalidModule(address module);
+    error SelectorClash(bytes4 selector);
+}
+
+/// @title Router module
+/// @notice What the router asks of a module before routing calls to it (see `setModules`).
+interface IRouterModule {
+    /// @notice The router functions this module serves; the router forwards them here by delegatecall.
+    function routedSelectors() external pure returns (bytes4[] memory);
+
+    /// @notice The market the module was built for; it must match the router's.
+    function PANOPTIC_POOL() external view returns (address);
+
+    function WETH() external view returns (address);
+
+    function PERMIT2() external view returns (address);
 }
 
 /// @title Protected Buy Router: external interface
@@ -218,6 +237,8 @@ interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
 
     function WETH() external view returns (address);
 
+    function PERMIT2() external view returns (address);
+
     function swapAdapter() external view returns (address);
 
     // ------------------------------------------------------------------ admin
@@ -231,4 +252,32 @@ interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
     function setGuardian(address newGuardian) external;
 
     function setEntriesPaused(bool paused) external;
+
+    // ------------------------------------------------------------------ upgrades
+
+    /// @notice Replace the modules (the code behind every function the router does not serve itself), then optionally
+    ///         run `migration` once by delegatecall with `migrationData`. Only the upgrader (a timelock with a
+    ///         longer delay than the owner's) may call it.
+    /// @param keeperModule Serves upkeep and the router's internal reconcile hook.
+    /// @param modules The other modules. Every module's `routedSelectors` are routed to it; a selector claimed twice
+    ///        reverts, and functions no module claims are no longer served.
+    function setModules(
+        address keeperModule,
+        address[] calldata modules,
+        address migration,
+        bytes calldata migrationData
+    ) external;
+
+    /// @notice Hand the upgrade role to another address. `address(0)` freezes the modules for good.
+    function setUpgrader(address newUpgrader) external;
+
+    function upgrader() external view returns (address);
+
+    function keeperModule() external view returns (address);
+
+    /// @notice The module that serves `selector`, or `address(0)`.
+    function moduleOf(bytes4 selector) external view returns (address);
+
+    /// @notice Every routed function and the module serving it.
+    function routes() external view returns (bytes4[] memory selectors, address[] memory modules);
 }

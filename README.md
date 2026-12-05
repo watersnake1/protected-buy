@@ -13,8 +13,8 @@ contracts/          Foundry project (Solidity 0.8.26, Cancun, via-IR)
   src/              ProtectedBuyRouter + router/ modules, adapters/, libraries/, interfaces/
   test/unit/        library unit tests
   test/fork/        mainnet-fork tests against the live Panoptic market (skip when MAINNET_RPC_URL is unset)
-  script/           Deploy.s.sol (mainnet, router behind a 48 h TimelockController), DeployLib.sol, SeedLib.sol,
-                    DevSetup.s.sol (anvil fork), sepolia/ (Panoptic + router + seeding)
+  script/           Deploy.s.sol (mainnet: router, 48 h params timelock, 7 d upgrade timelock), DeployLib.sol,
+                    UpgradeModules.s.sol, SeedLib.sol, DevSetup.s.sol (anvil fork), sepolia/ (Panoptic + router + seeding)
   deployments/      deployed addresses per network
   lib/              git submodules (see below)
 frontend/           Vite + React 19 + TypeScript, wagmi 3 / viem, Tailwind 4
@@ -62,7 +62,7 @@ Panoptic has no usable Uniswap v3 market on Sepolia, so the Sepolia deployment b
 
 1. Deploy Panoptic V2 core for v3 pools, with mainnet's live risk parameters, and a market on Sepolia's Uniswap v3
    USDC/WETH 5 bps pool (Circle test USDC).
-2. Deploy the router behind a `TimelockController`.
+2. Deploy the router behind a `TimelockController`, with a second one as module upgrader.
 3. Optionally, seed seller liquidity: swap some Sepolia ETH for test USDC and sell puts on the router's grid strikes.
 
 Needs `SEPOLIA_RPC_URL` and `ETHERSCAN_API_KEY` in `.env`, and a keystore for the deployer.
@@ -86,9 +86,10 @@ variables:
 | Variable | Default | Used by |
 | --- | --- | --- |
 | `PANOPTIC_ADMIN` | deployer | step 1: Panoptic guardian admin, treasurer, risk-engine proxy owner |
-| `MULTISIG` | deployer | step 2: timelock proposer, executor and canceller |
+| `MULTISIG` | deployer | step 2: proposer, executor and canceller of both timelocks |
 | `GUARDIAN` | `MULTISIG` | step 2: may pause new entries |
 | `TIMELOCK_DELAY` | 3600 (1 hour) | step 2 (mainnet uses 48 hours) |
+| `UPGRADE_DELAY` | 7200 (2 hours) | step 2: upgrader timelock (mainnet uses 7 days) |
 | `SEED_ETH` | 1 ether | step 3: Sepolia ETH swapped for the seller's USDC |
 | `SELL_ETH_PER_STRIKE` | sized from collateral | step 3 |
 | `TEST_WALLET`, `TEST_WALLET_USDC` | none | step 3: send test USDC (6 decimals) to a wallet for trying buys |
@@ -142,11 +143,23 @@ Mainnet addresses live in `contracts/src/libraries/MainnetAddresses.sol`, mirror
 
 ## Deploying
 
-`script/Deploy.s.sol` deploys the swap adapter, the three modules and the router, owned by a 48-hour
-`TimelockController`. `MULTISIG` (required) is the timelock's proposer, executor and canceller; `GUARDIAN` (optional,
-defaults to `MULTISIG`) can pause new entries. Use an encrypted keystore, not a private key in `.env`:
+`script/Deploy.s.sol` deploys the swap adapter, the four modules and the router. Parameters are owned by a 48-hour
+`TimelockController`, and module upgrades by a separate 7-day one. `MULTISIG` (required) is the proposer, executor and
+canceller of both; `GUARDIAN` (optional, defaults to `MULTISIG`) can pause new entries. Use an encrypted keystore, not a private key in `.env`:
 
 ```sh
 cast wallet import deployer --interactive
 cd contracts && MULTISIG=0x... forge script script/Deploy.s.sol --rpc-url mainnet --account deployer --broadcast --verify
+```
+
+### Upgrading the modules
+
+The router's address never changes. Its modules (buy, user, keeper, view) can be replaced through the 7-day upgrader
+timelock, and the router keeps its positions, collateral and receipts. See `docs/implementation-notes.md` §5 for the
+rules.
+
+```sh
+cd contracts && ROUTER=0x... forge script script/UpgradeModules.s.sol --rpc-url mainnet --account deployer --broadcast --verify
+# prints the `schedule` call for the upgrader timelock; the multisig schedules it, then executes it after 7 days
+pnpm check:layout        # before any upgrade: storage must only grow (CI runs this too)
 ```

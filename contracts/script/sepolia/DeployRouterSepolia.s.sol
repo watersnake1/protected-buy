@@ -16,10 +16,14 @@ import {SepoliaAddresses as S} from "src/libraries/SepoliaAddresses.sol";
 ///           MULTISIG (timelock proposer/executor/canceller; default: the deployer)
 ///           GUARDIAN (may pause new entries; default: MULTISIG)
 ///           TIMELOCK_DELAY (seconds; default 1 hour on testnet, mainnet uses 48 hours)
+///           UPGRADE_DELAY (seconds; default 2 hours on testnet, mainnet uses 7 days)
 ///           DEPLOYMENTS_FILE (default deployments/sepolia-router.json)
 ///      forge script script/sepolia/DeployRouterSepolia.s.sol --rpc-url sepolia --account deployer --broadcast --verify
 contract DeployRouterSepolia is Script {
-    function run() external returns (DeployLib.Deployment memory d, TimelockController timelock) {
+    function run()
+        external
+        returns (DeployLib.Deployment memory d, TimelockController timelock, TimelockController upgradeTimelock)
+    {
         require(block.chainid == S.CHAIN_ID, "DeployRouterSepolia: Sepolia only");
         address panopticPool = vm.envOr("PANOPTIC_POOL", address(0));
         if (panopticPool == address(0)) {
@@ -27,6 +31,7 @@ contract DeployRouterSepolia is Script {
             panopticPool = vm.parseJsonAddress(vm.readFile(path), ".panopticPool");
         }
         uint256 delay = vm.envOr("TIMELOCK_DELAY", uint256(1 hours));
+        uint256 upgradeDelay = vm.envOr("UPGRADE_DELAY", uint256(2 hours));
 
         vm.startBroadcast();
         address multisig = vm.envOr("MULTISIG", msg.sender);
@@ -34,13 +39,14 @@ contract DeployRouterSepolia is Script {
         address[] memory roles = new address[](1);
         roles[0] = multisig;
         timelock = new TimelockController(delay, roles, roles, address(0));
+        upgradeTimelock = new TimelockController(upgradeDelay, roles, roles, address(0));
         DeployLib.Venue memory venue = DeployLib.Venue({
             panopticPool: IPanopticPool(panopticPool),
             swapPool: IUniswapV3Pool(S.V3_USDC_WETH_500),
             permit2: ISignatureTransfer(S.PERMIT2),
             weth: IWETH(S.WETH)
         });
-        d = DeployLib.deploy(venue, address(timelock), guardian, DeployLib.defaultParams());
+        d = DeployLib.deploy(venue, address(timelock), guardian, address(upgradeTimelock), DeployLib.defaultParams());
         vm.stopBroadcast();
 
         string memory k = "router";
@@ -48,15 +54,18 @@ contract DeployRouterSepolia is Script {
         vm.serializeAddress(k, "panopticPool", panopticPool);
         vm.serializeAddress(k, "timelock", address(timelock));
         vm.serializeAddress(k, "swapAdapter", address(d.adapter));
-        vm.serializeAddress(k, "userModule", d.userModule);
-        vm.serializeAddress(k, "keeperModule", d.keeperModule);
-        vm.serializeAddress(k, "viewModule", d.viewModule);
+        vm.serializeAddress(k, "upgradeTimelock", address(upgradeTimelock));
+        vm.serializeAddress(k, "keeperModule", d.modules.keeper);
+        vm.serializeAddress(k, "buyModule", d.modules.buy);
+        vm.serializeAddress(k, "userModule", d.modules.user);
+        vm.serializeAddress(k, "viewModule", d.modules.view_);
         string memory json = vm.serializeAddress(k, "router", address(d.router));
         string memory out = vm.envOr("DEPLOYMENTS_FILE", string("deployments/sepolia-router.json"));
         vm.writeJson(json, out);
 
         console2.log("ProtectedBuyRouter", address(d.router));
         console2.log("TimelockController", address(timelock), "delay (s)", delay);
+        console2.log("upgrade TimelockController", address(upgradeTimelock), "delay (s)", upgradeDelay);
         console2.log("written to", out);
     }
 }

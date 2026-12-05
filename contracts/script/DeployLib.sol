@@ -5,11 +5,12 @@ import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
 import {IUniswapV3Pool} from "univ3-core/interfaces/IUniswapV3Pool.sol";
 
 import {ProtectedBuyRouter} from "src/ProtectedBuyRouter.sol";
+import {BuyModule} from "src/router/BuyModule.sol";
 import {UserModule} from "src/router/UserModule.sol";
 import {KeeperModule} from "src/router/KeeperModule.sol";
 import {ViewModule} from "src/router/ViewModule.sol";
 import {SwapAdapterV3Direct} from "src/adapters/SwapAdapterV3Direct.sol";
-import {IProtectedBuyRouterTypes} from "src/interfaces/IProtectedBuyRouter.sol";
+import {IProtectedBuyRouter, IProtectedBuyRouterTypes} from "src/interfaces/IProtectedBuyRouter.sol";
 import {IPanopticPool} from "src/interfaces/IPanoptic.sol";
 import {IWETH} from "src/interfaces/IWETH.sol";
 import {MainnetAddresses as M} from "src/libraries/MainnetAddresses.sol";
@@ -19,9 +20,15 @@ library DeployLib {
     struct Deployment {
         ProtectedBuyRouter router;
         SwapAdapterV3Direct adapter;
-        address userModule;
-        address keeperModule;
-        address viewModule;
+        Modules modules;
+    }
+
+    /// @notice One set of router modules, built for one market.
+    struct Modules {
+        address keeper;
+        address buy;
+        address user;
+        address view_;
     }
 
     /// @notice Where the router trades: the Panoptic market and the Uniswap v3 pool it is built on.
@@ -60,33 +67,57 @@ library DeployLib {
         });
     }
 
-    function deployMainnet(address owner, address guardian, IProtectedBuyRouterTypes.Params memory params)
-        internal
-        returns (Deployment memory)
-    {
-        return deploy(mainnetVenue(), owner, guardian, params);
+    function deployMainnet(
+        address owner,
+        address guardian,
+        address upgrader,
+        IProtectedBuyRouterTypes.Params memory params
+    ) internal returns (Deployment memory) {
+        return deploy(mainnetVenue(), owner, guardian, upgrader, params);
     }
 
-    /// @notice Deploy the swap adapter, the three modules and the router for `venue`.
-    function deploy(Venue memory venue, address owner, address guardian, IProtectedBuyRouterTypes.Params memory params)
-        internal
-        returns (Deployment memory d)
-    {
+    /// @notice Deploy the swap adapter, the modules and the router for `venue`.
+    function deploy(
+        Venue memory venue,
+        address owner,
+        address guardian,
+        address upgrader,
+        IProtectedBuyRouterTypes.Params memory params
+    ) internal returns (Deployment memory d) {
         d.adapter = new SwapAdapterV3Direct(venue.swapPool);
-        d.keeperModule = address(new KeeperModule(venue.panopticPool, venue.permit2, venue.weth));
-        d.userModule = address(new UserModule(venue.panopticPool, venue.permit2, venue.weth, d.keeperModule));
-        d.viewModule = address(new ViewModule(venue.panopticPool, venue.permit2, venue.weth, d.keeperModule));
+        d.modules = deployModules(venue);
         d.router = new ProtectedBuyRouter(
-            venue.panopticPool,
-            d.adapter,
-            venue.permit2,
-            venue.weth,
-            owner,
-            guardian,
-            params,
-            d.userModule,
-            d.keeperModule,
-            d.viewModule
+            ProtectedBuyRouter.Init({
+                panopticPool: venue.panopticPool,
+                adapter: d.adapter,
+                permit2: venue.permit2,
+                weth: venue.weth,
+                owner: owner,
+                guardian: guardian,
+                upgrader: upgrader,
+                params: params,
+                keeperModule: d.modules.keeper,
+                modules: others(d.modules)
+            })
         );
+    }
+
+    /// @notice A fresh set of the current modules for `venue`: for a new router, or to upgrade an existing one.
+    function deployModules(Venue memory venue) internal returns (Modules memory m) {
+        m.keeper = address(new KeeperModule(venue.panopticPool, venue.permit2, venue.weth));
+        m.buy = address(new BuyModule(venue.panopticPool, venue.permit2, venue.weth));
+        m.user = address(new UserModule(venue.panopticPool, venue.permit2, venue.weth));
+        m.view_ = address(new ViewModule(venue.panopticPool, venue.permit2, venue.weth));
+    }
+
+    /// @notice The modules other than the keeper, in the order `setModules` takes them.
+    function others(Modules memory m) internal pure returns (address[] memory list) {
+        list = new address[](3);
+        (list[0], list[1], list[2]) = (m.buy, m.user, m.view_);
+    }
+
+    /// @notice Calldata of the router's `setModules` for `m`, with no migration: what the upgrader timelock schedules.
+    function setModulesCall(Modules memory m) internal pure returns (bytes memory) {
+        return abi.encodeCall(IProtectedBuyRouter.setModules, (m.keeper, others(m), address(0), ""));
     }
 }

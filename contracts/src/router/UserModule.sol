@@ -9,6 +9,7 @@ import {TokenId} from "panoptic/types/TokenId.sol";
 import {IPanopticPool} from "../interfaces/IPanoptic.sol";
 import {IWETH} from "../interfaces/IWETH.sol";
 import {BucketLib} from "../libraries/BucketLib.sol";
+import {IProtectedBuyRouter} from "../interfaces/IProtectedBuyRouter.sol";
 import {RouterBase} from "./RouterBase.sol";
 
 /// @title UserModule
@@ -19,9 +20,19 @@ contract UserModule is RouterBase {
     using SafeCast for uint256;
     using SafeCast for int256;
 
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule)
-        RouterBase(panopticPool, permit2, weth, keeperModule)
+    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth)
+        RouterBase(panopticPool, permit2, weth)
     {}
+
+    /// @notice The router functions this module serves.
+    function routedSelectors() external pure returns (bytes4[] memory s) {
+        s = new bytes4[](5);
+        s[0] = IProtectedBuyRouter.topUp.selector;
+        s[1] = IProtectedBuyRouter.unwind.selector;
+        s[2] = IProtectedBuyRouter.claim.selector;
+        s[3] = IProtectedBuyRouter.setRehedgeMode.selector;
+        s[4] = IProtectedBuyRouter.liquidateUser.selector;
+    }
 
     function topUp(uint256 positionId) external payable onlyDelegated nonReentrant {
         if (msg.value == 0 || _positions[positionId].notional == 0) revert InvalidAmount();

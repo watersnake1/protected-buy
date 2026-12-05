@@ -56,7 +56,8 @@ Other facts that shaped the design:
 | Per-token premium/payout accumulators, uint | Signed accumulators of **CollateralTracker shares** per 1e18 notional, crystallized into each position on every touch | Lending yield flows through share prices; costs can be negative payouts |
 | Equity in ETH, oracle price | Same, at Panoptic's TWAP (`getTWAP`) | |
 | `liquidateUser` returns ETH | Returns **WETH** (and USDC) | A holder's `receive` can never block liquidation |
-| One contract | Router + `UserModule` + `KeeperModule` + `ViewModule` (delegatecall, shared `RouterBase` storage) | EIP-170: one contract was 42 KB |
+| One contract | Router + `BuyModule` + `UserModule` + `KeeperModule` + `ViewModule` (delegatecall, shared `RouterBase` storage) | EIP-170: one contract was 42 KB |
+| Core logic is not upgradeable | The router is fixed, but its modules (all market logic) can be replaced by a separate **7-day upgrader timelock**, which can also freeze them for good | A bug in a module would otherwise mean closing every position and redeploying: the router's address owns the Panoptic account, positions and collateral, which cannot move. See §5 *Upgrades* |
 | `claim` = pending payouts | `claim` pays realized payouts (net of costs), only while the position stays above maintenance | |
 
 ## 4. Accounting model
@@ -84,8 +85,9 @@ All value the router holds in Panoptic is CollateralTracker shares in two tokens
 
 | Contract | Role |
 |---|---|
-| `ProtectedBuyRouter` | Entry point: `protectedBuy`, admin, ERC-6909 receipts. Forwards everything else via `fallback`. |
-| `router/RouterBase` | Storage layout, immutables and all shared internal logic. **Add state only here.** |
+| `ProtectedBuyRouter` | The fixed part: storage, admin, ERC-6909 receipts, the routing table and `setModules`. Forwards every other function via `fallback` to the module registered for its selector. |
+| `router/RouterBase` | Storage layout, immutables and all shared internal logic. **Add state only here, and only at the end** (see *Upgrades*). |
+| `router/BuyModule` | `protectedBuy` |
 | `router/UserModule` | `unwind`, `claim`, `topUp`, `setRehedgeMode`, `liquidateUser` |
 | `router/KeeperModule` | `reconcile` (and the internal reconcile hook), `rehedge`, `consolidate`, `checkpoint`, `pokeOracle` |
 | `router/ViewModule` | Read-only views |
@@ -93,13 +95,39 @@ All value the router holds in Panoptic is CollateralTracker shares in two tokens
 | `libraries/BucketLib`, `AccountingLib` | Strike grid, tokenIds, conversions; signed accumulator math |
 | `interfaces/IPanoptic` | Minimal ABI-compatible Panoptic interfaces (Panoptic's own contracts do not compile under via-IR) |
 
-The router, user module and keeper module each sit within about 1.2–1.8 KB of the 24 KB limit at `optimizer_runs = 200`. New logic will need another module or a trim.
+The user and keeper modules each sit within about 1–1.1 KB of the 24 KB limit at `optimizer_runs = 200`; the router (8.6 KB), buy module (19.5 KB) and view module (9.5 KB) have room. New logic will need another module or a trim.
 
-Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), and every parameter has hard-coded bounds. `guardian` can pause new entries only; unwind, claim and topUp are never paused.
+Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), and every parameter has hard-coded bounds. `guardian` can pause new entries only; unwind, claim and topUp are never paused. `upgrader` is a second, 7-day `TimelockController` that can replace the modules (below).
+
+### Upgrades
+
+The spec makes core logic non-upgradeable. The implementation keeps the router fixed and makes its modules replaceable, because the router's address cannot change: it owns the Panoptic account, every position and all collateral shares, and Panoptic positions cannot be moved to another account.
+
+- **Routing.** Each module lists the functions it serves (`routedSelectors()`). The router keeps a selector → module table; `fallback` looks the selector up and delegatecalls, and an unknown selector reverts `UnknownFunction`. The keeper module's internal reconcile hook is called by address, not routed, so it is not reachable from outside.
+- **`setModules(keeper, modules, migration, data)`**, upgrader only:
+  - It rebuilds the whole table from the new modules' lists. A function no new module claims stops being served, and a selector claimed twice reverts.
+  - Each module must have code and report the router's own Panoptic pool, WETH and Permit2. A module's immutables are compiled in, so one built for another market would run on the wrong addresses.
+  - An optional `migration` contract then runs once by delegatecall, under the reentrancy lock, to adjust existing state. If it fails, the whole upgrade reverts.
+- **`setUpgrader`** hands the role on; `address(0)` freezes the modules for good.
+- **Trust.** The upgrader can install any code, including code that moves the router's collateral. Holders are protected by the delay: the upgrader is a 7-day timelock, longer than the 48 hours on parameter changes, and unwind is never paused. So anyone who disagrees with a scheduled upgrade can leave before it executes (tested in `Upgrade.fork.t.sol`). The hard-coded parameter bounds hold only until an upgrade changes them.
+- **Storage layout.** Every module runs on the router's storage, so the layout is append-only:
+  - Never reorder, retype or remove a variable.
+  - Never add fields to `Bucket` or `Params`, which sit in an array or directly in slots.
+  - Fields may be appended to `Leg` and `Position`, which are mapping values.
+
+  `pnpm check:layout` (also in CI) checks that every module's layout equals the router's and that the router's extends `contracts/storage-layout.json`. Update the snapshot with `pnpm layout:snapshot` only after appending.
+- **Cost.**
+  - Per call: about 5k gas for the table lookup and the extra module load (≈0.4% of a 1.2M-gas buy).
+  - Per upgrade: modules carry their market's addresses as immutables, so each router needs its own new set, about 15–18M gas.
+- **Procedure.**
+  1. `script/UpgradeModules.s.sol` (env `ROUTER`) deploys the modules and prints the timelock `schedule` call.
+  2. The multisig schedules it, then executes it after 7 days.
+  3. Upgrades that change state ship a migration contract, passed instead of `address(0)`.
 
 ## 6. Deployments
 
-- **Mainnet** (`script/Deploy.s.sol`): router stack on the live market, owned by a 48-hour `TimelockController`. Simulated against a mainnet fork; not broadcast yet.
+- **Mainnet** (`script/Deploy.s.sol`): router stack on the live market, owned by a 48-hour `TimelockController`, with a 7-day `TimelockController` as upgrader. Simulated against a mainnet fork (≈22.8M gas for both timelocks, the adapter, four modules and the router); not broadcast yet.
+- **The Sepolia router predates upgradable modules.** It cannot be converted: redeploy it (`pnpm deploy:sepolia --steps router`) to get an upgradable one.
 - **Sepolia** (`script/sepolia/`, `pnpm deploy:sepolia`): Panoptic has no usable v3 market on Sepolia, only Uniswap v4 test markets (native-ETH ones with prices pinned at the max tick, and two near-empty WETH ones). So the Sepolia deployment:
   - deploys Panoptic V2 core for v3 pools, with mainnet's live risk parameters;
   - creates a market on Sepolia's v3 USDC/WETH 5 bps pool;
@@ -120,4 +148,6 @@ Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), a
 4. **Seller liquidity on the grid.** Buyers can only use chunks someone sold. The frontend should show which grid strikes have seller liquidity; the router could also publish its grid for sellers.
 5. **Insurance fund rebalancing.** After physical exercises the fund can hold a negative balance in one token against a positive one in the other. A keeper or owner swap to rebalance is not implemented.
 6. **Safe mode:** burns of in-the-money legs settle physically and revert for lack of WETH. RETURN_RESERVE unwinds, liquidations and rehedges of such legs wait until Panoptic leaves safe mode; SELL_AND_CLOSE works throughout.
-7. **External audit**, and a review of the module and delegatecall pattern in particular.
+7. **External audit**, and a review of the module and delegatecall pattern in particular, including `setModules`, the routing table and the migration hook.
+8. **Pending-upgrade notice.** The frontend could read the upgrader timelock's scheduled operations and warn holders that new code takes effect on a given date.
+9. **Fork-test flakes at some prices.** At some mainnet blocks `test_fork_buy_secondBuyersUseSlots_thenConsolidate` (and the upgrade test built the same way) reverts `InsufficientCoverage`, and `test_fork_forceExercise_reconcile_rehedgeTrailing` reverts `NotEnoughLiquidityInChunk`. The behaviour is the same on master: the tests' strike targeting can miss the router's. The `multi-market-factory` branch fixes the force-exercise test. Pin `FORK_BLOCK` for reproducible runs.

@@ -8,8 +8,11 @@ deviating.
 - Run forge commands from `contracts/`. Fork tests need `MAINNET_RPC_URL`; they skip without it.
 - Production code reaches Panoptic only through `src/interfaces/IPanoptic.sol` (Panoptic's contracts don't build under
   via-IR). Tests may import the real contracts (`panoptic/PanopticPool.sol` defines `PanopticPoolV2`).
-- Router storage lives only in `src/router/RouterBase.sol`; the router and its modules (User/Keeper/View) share it via
-  delegatecall. Each is ~1-2 KB under EIP-170: check `forge build --sizes` after changes.
+- Router storage lives only in `src/router/RouterBase.sol`; the router and its modules (Buy/User/Keeper/View) share it
+  via delegatecall. User and Keeper are ~1 KB under EIP-170: check `forge build --sizes` after changes.
+- Modules are upgradable (`setModules`, 7-day upgrader timelock; the router itself is fixed). Storage is append-only:
+  `pnpm check:layout` must pass, and `pnpm layout:snapshot` records an append. A new router function goes in a module
+  and in that module's `routedSelectors()`, and in `IProtectedBuyRouter`.
 - Tests run with `isolate = true` (Panoptic tracks price impact per transaction). In tests, use
   `vm.getBlockTimestamp()` rather than `block.timestamp` (via-IR can cache it). `makeAddr` addresses may have mainnet
   code: fork tests `vm.etch` them empty.
@@ -25,4 +28,4 @@ deviating.
 - Sepolia: `pnpm deploy:sepolia` (rehearse with `--dry-run` on `pnpm anvil:fork:sepolia`). Scripts that deploy
   Panoptic must not import the router (Panoptic builds without via-IR, the router needs it). Panoptic's sources use
   OZ v5.0.2 (`lib/openzeppelin-contracts-panoptic`, context remapping); after remapping changes run `forge build --force`.
-- Before finishing: `forge fmt`, `forge test`, `pnpm --filter frontend lint typecheck test`.
+- Before finishing: `forge fmt`, `forge test`, `pnpm check:layout`, `pnpm --filter frontend lint typecheck test`.

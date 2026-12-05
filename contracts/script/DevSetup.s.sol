@@ -27,7 +27,7 @@ contract DevSetup is Script {
         vm.startBroadcast();
         address deployer = msg.sender;
         require(pp.numberOfLegs(deployer) == 0, "DevSetup: seller already has positions, restart anvil first");
-        DeployLib.Deployment memory d = DeployLib.deployMainnet(deployer, deployer, DeployLib.defaultParams());
+        DeployLib.Deployment memory d = DeployLib.deployMainnet(deployer, deployer, deployer, DeployLib.defaultParams());
         router = address(d.router);
 
         // USDC for the seller's collateral and the dev wallet: wrap ETH and sell it on the v3 pool

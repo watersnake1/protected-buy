@@ -23,7 +23,7 @@ import {BucketLib} from "../libraries/BucketLib.sol";
 import {AccountingLib} from "../libraries/AccountingLib.sol";
 
 /// @title RouterBase
-/// @notice Storage, immutables and shared logic of the Protected Buy Router. The router and its two modules all inherit
+/// @notice Storage, immutables and shared logic of the Protected Buy Router. The router and its modules all inherit
 ///         this contract; the modules run through `delegatecall` on the router's storage.
 /// @dev Accounting model (see docs/implementation-notes.md):
 ///      - Every amount the router holds in Panoptic is a CollateralTracker share balance, in two tokens (USDC, WETH).
@@ -37,6 +37,10 @@ import {AccountingLib} from "../libraries/AccountingLib.sol";
 ///      - The insurance fund is a signed share balance per token. It collects entry fees, pays keeper bounties and
 ///        absorbs cross-token and insolvency deficits at exit.
 ///      Storage layout must stay identical across the router and the modules: add state only here.
+///      Modules can be replaced (`setModules`), so this layout must also stay compatible with every live router:
+///      append new variables at the end, never reorder, retype or remove one, and never add fields to `Bucket` (it is
+///      stored in an array; put new per-bucket data in a new mapping). Fields may be appended to `Leg` and
+///      `Position`, which live in mappings. `pnpm check:layout` compares the layout with the committed snapshot.
 abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
@@ -77,7 +81,6 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     uint8 internal immutable VEGOID;
     uint256 internal immutable USDC_TOKEN_TYPE;
     address internal immutable SELF; // this deployment; modules refuse direct calls
-    address public immutable KEEPER_MODULE;
 
     // ------------------------------------------------------------------ storage
 
@@ -143,9 +146,15 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     int256[2] public insurance; // signed share balances [USDC, WETH]
     uint256[2] internal _lastShares; // share balances at the end of the last router action
 
+    // modules: replaceable by the upgrader (see ProtectedBuyRouter.setModules)
+    address internal _upgrader; // TimelockController with a longer delay than the owner's; 0 = frozen for good
+    address internal _keeperModule; // also serves the internal reconcile hook
+    mapping(bytes4 selector => address module) internal _moduleOf;
+    bytes4[] internal _routedSelectors;
+
     // ------------------------------------------------------------------ construction
 
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule) {
+    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth) {
         PANOPTIC_POOL = panopticPool;
         ICollateralTracker ct0 = panopticPool.collateralToken0();
         ICollateralTracker ct1 = panopticPool.collateralToken1();
@@ -166,7 +175,6 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         VEGOID = uint8(POOL_ID >> 40);
         USDC_TOKEN_TYPE = ETH_IS_TOKEN0 ? 1 : 0;
         SELF = address(this);
-        KEEPER_MODULE = keeperModule;
     }
 
     /// @dev Module entry points only run through the router's delegatecall.
@@ -178,7 +186,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     /// @dev Bring the router's records in line with Panoptic before acting. Overridden in the keeper module, which
     ///      holds the reconcile logic; everywhere else it delegates to that module.
     function _runReconcile() internal virtual {
-        (bool ok, bytes memory ret) = KEEPER_MODULE.delegatecall(abi.encodeWithSignature("reconcileInternal()"));
+        (bool ok, bytes memory ret) = _keeperModule.delegatecall(abi.encodeWithSignature("reconcileInternal()"));
         if (!ok) {
             assembly ("memory-safe") {
                 revert(add(ret, 0x20), mload(ret))

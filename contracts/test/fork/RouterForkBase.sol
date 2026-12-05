@@ -34,6 +34,7 @@ abstract contract RouterForkBase is Test {
     IProtectedBuyRouterTypes.Params internal params;
 
     address internal timelock = makeAddr("timelock");
+    address internal upgrader = makeAddr("upgrader");
     address internal guardian = makeAddr("guardian");
     address internal seller = makeAddr("seller");
     address internal keeper = makeAddr("keeper");
@@ -54,13 +55,13 @@ abstract contract RouterForkBase is Test {
         else vm.createSelectFork(rpc, blockNumber);
 
         // makeAddr() addresses can have code on mainnet (e.g. EIP-7702 delegations that forward ETH): clear it
-        address[7] memory actors = [timelock, guardian, seller, keeper, alice, bob, carol];
+        address[8] memory actors = [timelock, upgrader, guardian, seller, keeper, alice, bob, carol];
         for (uint256 i; i < actors.length; i++) {
             vm.etch(actors[i], "");
         }
 
         params = DeployLib.defaultParams();
-        dep = DeployLib.deployMainnet(timelock, guardian, params);
+        dep = DeployLib.deployMainnet(timelock, guardian, upgrader, params);
         router = IProtectedBuyRouter(address(dep.router));
 
         // seller collateral for selling puts on the router's grid
