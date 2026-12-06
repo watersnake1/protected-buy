@@ -12,8 +12,9 @@ import {IPanopticPool} from "src/interfaces/IPanoptic.sol";
 import {IWETH} from "src/interfaces/IWETH.sol";
 import {SepoliaAddresses as S} from "src/libraries/SepoliaAddresses.sol";
 
-/// @notice Step 2 of the Sepolia deployment: the router behind a TimelockController, on the Panoptic market from step
-/// 1. @dev Env: PANOPTIC_POOL (default: read from PANOPTIC_DEPLOYMENTS_FILE, deployments/sepolia-panoptic.json)
+/// @notice Step 2 of the Sepolia deployment: the router (a TransparentUpgradeableProxy) on the Panoptic market from
+///         step 1, its parameters owned by a TimelockController and its ProxyAdmin by a second one (upgrades).
+/// @dev Env: PANOPTIC_POOL (default: read from PANOPTIC_DEPLOYMENTS_FILE, deployments/sepolia-panoptic.json)
 ///           MULTISIG (timelock proposer/executor/canceller; default: the deployer)
 ///           GUARDIAN (may pause new entries; default: MULTISIG)
 ///           TIMELOCK_DELAY (seconds; default 1 hour on testnet, mainnet uses 48 hours)
@@ -57,6 +58,8 @@ contract DeployRouterSepolia is DeployScript {
         vm.serializeAddress(k, "timelock", address(timelock));
         vm.serializeAddress(k, "swapAdapter", address(d.adapter));
         vm.serializeAddress(k, "upgradeTimelock", address(upgradeTimelock));
+        vm.serializeAddress(k, "proxyAdmin", address(d.proxyAdmin));
+        vm.serializeAddress(k, "implementation", address(d.implementation));
         vm.serializeAddress(k, "keeperModule", d.modules.keeper);
         vm.serializeAddress(k, "buyModule", d.modules.buy);
         vm.serializeAddress(k, "userModule", d.modules.user);
@@ -65,7 +68,9 @@ contract DeployRouterSepolia is DeployScript {
         string memory out = _recordFile("DEPLOYMENTS_FILE", "sepolia-router");
         vm.writeJson(json, out);
 
-        console2.log("ProtectedBuyRouter", address(d.router));
+        console2.log("ProtectedBuyRouter (proxy)", address(d.router));
+        console2.log("ProxyAdmin", address(d.proxyAdmin));
+        console2.log("implementation", address(d.implementation));
         console2.log("TimelockController", address(timelock), "delay (s)", delay);
         console2.log("upgrade TimelockController", address(upgradeTimelock), "delay (s)", upgradeDelay);
         console2.log("written to", out);

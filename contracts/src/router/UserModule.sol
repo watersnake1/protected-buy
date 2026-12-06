@@ -20,8 +20,8 @@ contract UserModule is RouterBase {
     using SafeCast for uint256;
     using SafeCast for int256;
 
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth)
-        RouterBase(panopticPool, permit2, weth)
+    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule)
+        RouterBase(panopticPool, permit2, weth, keeperModule)
     {}
 
     /// @notice The router functions this module serves.

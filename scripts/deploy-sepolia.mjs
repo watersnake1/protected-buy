@@ -1,9 +1,9 @@
-// Sepolia deployment: Panoptic V2 core + USDC/WETH market, then the router behind a timelock, then (optionally) seed
-// seller liquidity. See contracts/script/sepolia/*.s.sol for what each step does and its env variables.
+// Sepolia deployment: Panoptic V2 core + USDC/WETH market, then the router (a TransparentUpgradeableProxy whose
+// parameters and ProxyAdmin are owned by two timelocks), then (optionally) seed seller liquidity. See contracts/script/sepolia/*.s.sol for what each step does and its env variables.
 //
 //   node scripts/deploy-sepolia.mjs [--dry-run] [--resume] [--steps panoptic,router,seed]
-//   node scripts/deploy-sepolia.mjs [--dry-run] --steps upgrade            deploy new modules and schedule them
-//   node scripts/deploy-sepolia.mjs [--dry-run] --steps upgrade-execute    install them once the delay has passed
+//   node scripts/deploy-sepolia.mjs [--dry-run] --steps upgrade            deploy a new release and schedule it
+//   node scripts/deploy-sepolia.mjs [--dry-run] --steps upgrade-execute    upgrade the proxy once the delay has passed
 //
 //   --resume:  continue an interrupted broadcast of the first step listed (same nonces and addresses) instead of
 //              starting it over; later steps run normally. Interrupted steps are also resumed automatically (3 tries).
@@ -15,7 +15,7 @@
 //   --dry-run: runs against a local anvil fork of Sepolia (`pnpm anvil:fork:sepolia`, ANVIL_SEPOLIA_RPC_URL, default
 //              http://127.0.0.1:8546) from anvil's first unlocked account; writes deployments/*.fork.json instead.
 //              `upgrade-execute` skips the fork's clock ahead to the end of the timelock delay.
-//   upgrade:   needs the deployer to be a proposer and executor of the upgrader timelock (the default, MULTISIG unset).
+//   upgrade:   needs the deployer to be a proposer and executor of the upgrade timelock (the default, MULTISIG unset).
 //              Run `pnpm check:layout` first.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
@@ -164,8 +164,9 @@ if (steps.includes('panoptic')) {
 if (steps.includes('router')) {
   assertDeployed('PanopticPool', recorded(panopticFile, 'panopticPool'))
   await run('script/sepolia/DeployRouterSepolia.s.sol', { PANOPTIC_DEPLOYMENTS_FILE: panopticFile, DEPLOYMENTS_FILE: routerFile })
-  assertDeployed('ProtectedBuyRouter', recorded(routerFile, 'router'))
-  assertDeployed('upgrader TimelockController', recorded(routerFile, 'upgradeTimelock'))
+  assertDeployed('ProtectedBuyRouter (proxy)', recorded(routerFile, 'router'))
+  assertDeployed('ProxyAdmin', recorded(routerFile, 'proxyAdmin'))
+  assertDeployed('upgrade TimelockController', recorded(routerFile, 'upgradeTimelock'))
 }
 if (steps.includes('seed')) {
   const router = recorded(routerFile, 'router')
@@ -175,8 +176,8 @@ if (steps.includes('seed')) {
 if (steps.includes('upgrade')) {
   const router = recorded(routerFile, 'router')
   assertDeployed('ProtectedBuyRouter', router)
-  await run('script/UpgradeModules.s.sol', { ROUTER: router, SCHEDULE: 'true', UPGRADE_FILE: upgradeFile })
-  assertDeployed('KeeperModule (new)', recorded(upgradeFile, 'keeperModule'))
+  await run('script/UpgradeRouter.s.sol', { ROUTER: router, SCHEDULE: 'true', UPGRADE_FILE: upgradeFile })
+  assertDeployed('implementation (new)', recorded(upgradeFile, 'implementation'))
   const readyAt = upgradeReadyAt()
   console.log(`\nScheduled. Executable from ${new Date(readyAt * 1000).toISOString()}: --steps upgrade-execute`)
 }

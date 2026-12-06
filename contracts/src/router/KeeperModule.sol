@@ -16,14 +16,14 @@ import {RouterBase} from "./RouterBase.sol";
 /// @notice Permissionless upkeep for the Protected Buy Router: reconcile, rehedge, consolidate, checkpoint.
 /// @dev Runs only through the router's delegatecall, on the router's storage. Also serves the router's internal
 ///      reconcile hook (`reconcileInternal`), which is only accepted while the router holds its reentrancy lock. That
-///      hook is called by delegatecall to `_keeperModule`, not routed, so it cannot be reached from outside.
+///      hook is called by delegatecall to `KEEPER_MODULE`, not routed, so it cannot be reached from outside.
 contract KeeperModule is RouterBase {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
     using SafeCast for int256;
 
     constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth)
-        RouterBase(panopticPool, permit2, weth)
+        RouterBase(panopticPool, permit2, weth, address(this))
     {}
 
     /// @notice The router functions this module serves.

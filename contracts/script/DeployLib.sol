@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {Vm} from "forge-std/Vm.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
+import {
+    ITransparentUpgradeableProxy,
+    TransparentUpgradeableProxy
+} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
 import {IUniswapV3Pool} from "univ3-core/interfaces/IUniswapV3Pool.sol";
 
@@ -10,25 +17,29 @@ import {UserModule} from "src/router/UserModule.sol";
 import {KeeperModule} from "src/router/KeeperModule.sol";
 import {ViewModule} from "src/router/ViewModule.sol";
 import {SwapAdapterV3Direct} from "src/adapters/SwapAdapterV3Direct.sol";
-import {IProtectedBuyRouter, IProtectedBuyRouterTypes, IRouterModule} from "src/interfaces/IProtectedBuyRouter.sol";
+import {IProtectedBuyRouter, IProtectedBuyRouterTypes} from "src/interfaces/IProtectedBuyRouter.sol";
 import {IPanopticPool} from "src/interfaces/IPanoptic.sol";
 import {IWETH} from "src/interfaces/IWETH.sol";
 import {MainnetAddresses as M} from "src/libraries/MainnetAddresses.sol";
 
 /// @notice Shared deployment logic for the deploy scripts and the fork tests.
 library DeployLib {
+    Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    /// @notice A router: a TransparentUpgradeableProxy (`router`, the address users and Panoptic see) in front of a
+    ///         release, and the ProxyAdmin the proxy created (owned by the upgrade timelock).
     struct Deployment {
         ProtectedBuyRouter router;
+        ProxyAdmin proxyAdmin;
         SwapAdapterV3Direct adapter;
-        Modules modules;
+        ProtectedBuyRouter implementation;
+        ProtectedBuyRouter.Modules modules;
     }
 
-    /// @notice One set of router modules, built for one market.
-    struct Modules {
-        address keeper;
-        address buy;
-        address user;
-        address view_;
+    /// @notice One version of the router's code for one market: an implementation and the modules it forwards to.
+    struct Release {
+        ProtectedBuyRouter implementation;
+        ProtectedBuyRouter.Modules modules;
     }
 
     /// @notice Where the router trades: the Panoptic market and the Uniswap v3 pool it is built on.
@@ -76,7 +87,8 @@ library DeployLib {
         return deploy(mainnetVenue(), owner, guardian, upgrader, params);
     }
 
-    /// @notice Deploy the swap adapter, the modules and the router for `venue`.
+    /// @notice Deploy the swap adapter and a release for `venue`, then the proxy, initialized, whose ProxyAdmin is
+    ///         owned by `upgrader`.
     function deploy(
         Venue memory venue,
         address owner,
@@ -85,65 +97,81 @@ library DeployLib {
         IProtectedBuyRouterTypes.Params memory params
     ) internal returns (Deployment memory d) {
         d.adapter = new SwapAdapterV3Direct(venue.swapPool);
-        d.modules = deployModules(venue);
-        d.router = new ProtectedBuyRouter(
-            ProtectedBuyRouter.Init({
-                panopticPool: venue.panopticPool,
-                adapter: d.adapter,
-                permit2: venue.permit2,
-                weth: venue.weth,
-                owner: owner,
-                guardian: guardian,
-                upgrader: upgrader,
-                params: params,
-                keeperModule: d.modules.keeper,
-                modules: others(d.modules)
-            })
+        Release memory r = deployRelease(venue);
+        (d.implementation, d.modules) = (r.implementation, r.modules);
+        bytes memory init = abi.encodeCall(ProtectedBuyRouter.initialize, (owner, guardian, d.adapter, params));
+        d.router = ProtectedBuyRouter(
+            payable(address(new TransparentUpgradeableProxy(address(r.implementation), upgrader, init)))
         );
+        d.proxyAdmin = ProxyAdmin(adminOf(address(d.router)));
     }
 
-    /// @notice A fresh set of the current modules for `venue`: for a new router, or to upgrade an existing one.
-    function deployModules(Venue memory venue) internal returns (Modules memory m) {
+    /// @notice Fresh modules and an implementation for `venue`: for a new router, or to upgrade an existing one. The
+    ///         implementation's constructor checks the modules.
+    function deployRelease(Venue memory venue) internal returns (Release memory r) {
+        ProtectedBuyRouter.Modules memory m;
         m.keeper = address(new KeeperModule(venue.panopticPool, venue.permit2, venue.weth));
-        m.buy = address(new BuyModule(venue.panopticPool, venue.permit2, venue.weth));
-        m.user = address(new UserModule(venue.panopticPool, venue.permit2, venue.weth));
-        m.view_ = address(new ViewModule(venue.panopticPool, venue.permit2, venue.weth));
+        m.buy = address(new BuyModule(venue.panopticPool, venue.permit2, venue.weth, m.keeper));
+        m.user = address(new UserModule(venue.panopticPool, venue.permit2, venue.weth, m.keeper));
+        m.view_ = address(new ViewModule(venue.panopticPool, venue.permit2, venue.weth, m.keeper));
+        r.modules = m;
+        r.implementation = new ProtectedBuyRouter(venue.panopticPool, venue.permit2, venue.weth, m);
     }
 
-    /// @notice The modules other than the keeper, in the order `setModules` takes them.
-    function others(Modules memory m) internal pure returns (address[] memory list) {
-        list = new address[](3);
-        (list[0], list[1], list[2]) = (m.buy, m.user, m.view_);
+    /// @notice The market of a live router, to build a release for it.
+    function venueOf(ProtectedBuyRouter router) internal view returns (Venue memory) {
+        return Venue({
+            panopticPool: IPanopticPool(address(router.PANOPTIC_POOL())),
+            swapPool: IUniswapV3Pool(address(0)), // not needed for a release
+            permit2: ISignatureTransfer(address(router.PERMIT2())),
+            weth: IWETH(address(router.WETH()))
+        });
     }
 
-    /// @notice Revert unless `d.router` is wired as intended: roles, and every module serving its functions.
+    /// @notice The proxy's admin (its ProxyAdmin contract), from the ERC-1967 slot.
+    function adminOf(address proxy) internal view returns (address) {
+        return address(uint160(uint256(vm.load(proxy, ERC1967Utils.ADMIN_SLOT))));
+    }
+
+    /// @notice The proxy's implementation, from the ERC-1967 slot.
+    function implementationOf(address proxy) internal view returns (address) {
+        return address(uint160(uint256(vm.load(proxy, ERC1967Utils.IMPLEMENTATION_SLOT))));
+    }
+
+    /// @notice Revert unless `d.router` is wired as intended: roles, upgrade rights and the release behind it.
     function check(Deployment memory d, address owner, address guardian, address upgrader) internal view {
         ProtectedBuyRouter r = d.router;
         require(r.owner() == owner, "DeployLib: owner");
         require(r.guardian() == guardian, "DeployLib: guardian");
-        require(r.upgrader() == upgrader, "DeployLib: upgrader");
         require(address(r.swapAdapter()) == address(d.adapter), "DeployLib: swap adapter");
-        checkModules(r, d.modules);
+        require(
+            r.nextPositionId() == 1 && IProtectedBuyRouter(address(r)).bucketCount() == 0, "DeployLib: not initialized"
+        );
+        require(adminOf(address(r)) == address(d.proxyAdmin), "DeployLib: proxy admin");
+        require(d.proxyAdmin.owner() == upgrader, "DeployLib: upgrader");
+        checkRelease(r, Release(d.implementation, d.modules));
     }
 
-    /// @notice Revert unless `router` routes to exactly the modules `m` (after a deployment or an upgrade).
-    function checkModules(ProtectedBuyRouter router, Modules memory m) internal view {
-        require(router.keeperModule() == m.keeper, "DeployLib: keeper module");
-        address[4] memory mods = [m.keeper, m.buy, m.user, m.view_];
-        uint256 total;
-        for (uint256 i; i < 4; i++) {
-            bytes4[] memory sels = IRouterModule(mods[i]).routedSelectors();
-            for (uint256 j; j < sels.length; j++) {
-                require(router.moduleOf(sels[j]) == mods[i], "DeployLib: route");
-            }
-            total += sels.length;
-        }
-        (bytes4[] memory routed,) = router.routes();
-        require(routed.length == total, "DeployLib: extra routes");
+    /// @notice Revert unless `router` runs release `rel` (after a deployment or an upgrade).
+    function checkRelease(ProtectedBuyRouter router, Release memory rel) internal view {
+        require(implementationOf(address(router)) == address(rel.implementation), "DeployLib: implementation");
+        ProtectedBuyRouter.Modules memory m = rel.modules;
+        require(router.KEEPER_MODULE() == m.keeper, "DeployLib: keeper module");
+        require(router.BUY_MODULE() == m.buy, "DeployLib: buy module");
+        require(router.USER_MODULE() == m.user, "DeployLib: user module");
+        require(router.VIEW_MODULE() == m.view_, "DeployLib: view module");
     }
 
-    /// @notice Calldata of the router's `setModules` for `m`, with no migration: what the upgrader timelock schedules.
-    function setModulesCall(Modules memory m) internal pure returns (bytes memory) {
-        return abi.encodeCall(IProtectedBuyRouter.setModules, (m.keeper, others(m), address(0), ""));
+    /// @notice Calldata for the ProxyAdmin (`adminOf(router)`): point the proxy at `rel`, calling `data` on it (empty
+    ///         for none; a `reinitializer` function for a migration). What the upgrade timelock schedules.
+    function upgradeCall(ProtectedBuyRouter router, Release memory rel, bytes memory data)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return abi.encodeCall(
+            ProxyAdmin.upgradeAndCall,
+            (ITransparentUpgradeableProxy(address(router)), address(rel.implementation), data)
+        );
     }
 }

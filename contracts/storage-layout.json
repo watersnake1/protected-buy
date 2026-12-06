@@ -107,30 +107,6 @@
       "slot": 18,
       "offset": 0,
       "type": "t_array(t_uint256)2_storage"
-    },
-    {
-      "label": "_upgrader",
-      "slot": 20,
-      "offset": 0,
-      "type": "t_address"
-    },
-    {
-      "label": "_keeperModule",
-      "slot": 21,
-      "offset": 0,
-      "type": "t_address"
-    },
-    {
-      "label": "_moduleOf",
-      "slot": 22,
-      "offset": 0,
-      "type": "t_mapping(t_bytes4,t_address)"
-    },
-    {
-      "label": "_routedSelectors",
-      "slot": 23,
-      "offset": 0,
-      "type": "t_array(t_bytes4)dyn_storage"
     }
   ],
   "types": {
@@ -138,12 +114,6 @@
       "label": "address",
       "encoding": "inplace",
       "numberOfBytes": 20
-    },
-    "t_array(t_bytes4)dyn_storage": {
-      "label": "bytes4[]",
-      "encoding": "dynamic_array",
-      "numberOfBytes": 32,
-      "base": "t_bytes4"
     },
     "t_array(t_int256)2_storage": {
       "label": "int256[2]",
@@ -191,11 +161,6 @@
       "label": "bool",
       "encoding": "inplace",
       "numberOfBytes": 1
-    },
-    "t_bytes4": {
-      "label": "bytes4",
-      "encoding": "inplace",
-      "numberOfBytes": 4
     },
     "t_contract(ISwapAdapter)": {
       "label": "contract ISwapAdapter",
@@ -249,13 +214,6 @@
       "numberOfBytes": 32,
       "key": "t_address",
       "value": "t_mapping(t_uint256,t_uint256)"
-    },
-    "t_mapping(t_bytes4,t_address)": {
-      "label": "mapping(bytes4 => address)",
-      "encoding": "mapping",
-      "numberOfBytes": 32,
-      "key": "t_bytes4",
-      "value": "t_address"
     },
     "t_mapping(t_int24,t_uint32)": {
       "label": "mapping(int24 => uint32)",

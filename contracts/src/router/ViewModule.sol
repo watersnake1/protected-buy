@@ -12,8 +12,8 @@ import {RouterBase} from "./RouterBase.sol";
 /// @notice Read-only views of the Protected Buy Router (positions, buckets, health, parameters).
 /// @dev Runs only through the router's delegatecall, on the router's storage.
 contract ViewModule is RouterBase {
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth)
-        RouterBase(panopticPool, permit2, weth)
+    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule)
+        RouterBase(panopticPool, permit2, weth, keeperModule)
     {}
 
     /// @notice The router functions this module serves.

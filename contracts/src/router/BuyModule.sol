@@ -10,14 +10,14 @@ import {RouterBase} from "./RouterBase.sol";
 
 /// @title BuyModule
 /// @notice Entries into the Protected Buy Router: `protectedBuy`.
-/// @dev Runs only through the router's delegatecall, on the router's storage. Kept out of the router so that the
-///      router itself is only routing, admin and receipts, and every piece of market logic can be replaced.
+/// @dev Runs only through the router's delegatecall, on the router's storage. Kept out of the router implementation
+///      to keep it well under the EIP-170 size limit.
 contract BuyModule is RouterBase {
     using SafeCast for uint256;
     using SafeCast for int256;
 
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth)
-        RouterBase(panopticPool, permit2, weth)
+    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule)
+        RouterBase(panopticPool, permit2, weth, keeperModule)
     {}
 
     /// @notice The router functions this module serves.

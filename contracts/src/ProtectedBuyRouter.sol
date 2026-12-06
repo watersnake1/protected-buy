@@ -4,7 +4,8 @@ pragma solidity ^0.8.24;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
-import {IRouterModule} from "./interfaces/IProtectedBuyRouter.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {IProtectedBuyRouter, IRouterModule} from "./interfaces/IProtectedBuyRouter.sol";
 import {IPanopticPool} from "./interfaces/IPanoptic.sol";
 import {ISwapAdapter} from "./interfaces/ISwapAdapter.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
@@ -14,36 +15,56 @@ import {RouterBase} from "./router/RouterBase.sol";
 /// @notice Buy spot ETH with USDC and get a Panoptic V2 long put covering it, in one transaction. All puts live in one
 ///         Panoptic account owned by this contract; per-user records are kept here and represented by ERC-6909
 ///         receipts.
-/// @dev The full external interface is `IProtectedBuyRouter`. This contract is the part that never changes: storage,
-///      admin, ERC-6909 receipts and routing. Everything else (entries, position management, upkeep, views) lives in
-///      modules, called by delegatecall on this contract's storage. The upgrader (a timelock with a longer delay
-///      than the owner's) can replace the modules with `setModules`; the router's address, and so its Panoptic
-///      account, positions and collateral, stay put. Setting the upgrader to `address(0)` freezes the modules.
-contract ProtectedBuyRouter is RouterBase {
+/// @dev The implementation behind an OpenZeppelin TransparentUpgradeableProxy (the proxy's address is "the router":
+///      it owns the Panoptic account, positions and collateral). The full external interface is
+///      `IProtectedBuyRouter`. This contract serves admin and receipts itself and forwards the rest to four modules
+///      by delegatecall (the code does not fit in one contract under EIP-170). The modules are fixed per
+///      implementation: an upgrade deploys new modules and a new implementation, then the ProxyAdmin's owner (a
+///      timelock with a longer delay than the owner's) points the proxy at it. There is no upgrade logic here.
+contract ProtectedBuyRouter is RouterBase, Initializable {
     using SafeERC20 for IERC20;
 
-    struct Init {
-        IPanopticPool panopticPool;
-        ISwapAdapter adapter;
-        ISignatureTransfer permit2;
-        IWETH weth;
-        address owner; // parameter changes (TimelockController)
-        address guardian; // may pause new entries without delay
-        address upgrader; // module replacement (TimelockController with a longer delay)
-        Params params;
-        address keeperModule;
-        address[] modules; // the other modules: buy, user, view
+    /// @notice The modules of one implementation, all built for the same market.
+    struct Modules {
+        address keeper; // upkeep, and the internal reconcile hook
+        address buy;
+        address user;
+        address view_;
     }
 
-    constructor(Init memory i) RouterBase(i.panopticPool, i.permit2, i.weth) {
-        owner = i.owner;
-        guardian = i.guardian;
-        _upgrader = i.upgrader;
-        swapAdapter = i.adapter;
-        _validateParams(i.params);
-        _params = i.params;
+    address public immutable BUY_MODULE;
+    address public immutable USER_MODULE;
+    address public immutable VIEW_MODULE;
+
+    /// @dev Checks that every module was built for this market and this keeper, and that each function a module
+    ///      claims (`routedSelectors`) is routed to it, then locks the implementation itself: only the proxy is
+    ///      initialized.
+    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, Modules memory m)
+        RouterBase(panopticPool, permit2, weth, m.keeper)
+    {
+        BUY_MODULE = m.buy;
+        USER_MODULE = m.user;
+        VIEW_MODULE = m.view_;
+        address[4] memory modules = [m.keeper, m.buy, m.user, m.view_];
+        for (uint256 i; i < 4; i++) {
+            _checkModule(modules[i]);
+        }
+        _disableInitializers();
+    }
+
+    /// @notice Set up the proxy's state; called once, by the proxy's constructor.
+    function initialize(address owner_, address guardian_, ISwapAdapter adapter, Params calldata p)
+        external
+        initializer
+    {
+        if (owner_ == address(0) || address(adapter) == address(0)) revert InvalidParams();
+        owner = owner_;
+        guardian = guardian_;
+        swapAdapter = adapter;
+        _validateParams(p);
+        _params = p;
         _buckets.push();
-        _setModules(i.keeperModule, i.modules);
+        nextPositionId = 1;
 
         USDC.forceApprove(address(CT_USDC), type(uint256).max);
         IERC20(address(WETH)).forceApprove(address(CT_WETH), type(uint256).max);
@@ -53,9 +74,10 @@ contract ProtectedBuyRouter is RouterBase {
         if (msg.sender != address(WETH)) revert Unauthorized();
     }
 
-    /// @notice Forward every function the router does not serve itself to the module registered for it.
+    /// @notice Forward every function this contract does not serve itself to the module that implements it.
     fallback() external payable {
-        address module = _moduleOf[msg.sig];
+        if (address(this) == SELF) revert NotDelegated(); // the implementation is only used through the proxy
+        address module = moduleOf(msg.sig);
         if (module == address(0)) revert UnknownFunction();
         assembly ("memory-safe") {
             calldatacopy(0, 0, calldatasize())
@@ -67,14 +89,31 @@ contract ProtectedBuyRouter is RouterBase {
         }
     }
 
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert Unauthorized();
-        _;
+    /// @notice The module serving `selector`, or `address(0)`. Fixed for this implementation.
+    function moduleOf(bytes4 s) public view returns (address) {
+        if (s == IProtectedBuyRouter.protectedBuy.selector) return BUY_MODULE;
+        if (
+            s == IProtectedBuyRouter.unwind.selector || s == IProtectedBuyRouter.claim.selector
+                || s == IProtectedBuyRouter.topUp.selector || s == IProtectedBuyRouter.setRehedgeMode.selector
+                || s == IProtectedBuyRouter.liquidateUser.selector
+        ) return USER_MODULE;
+        if (
+            s == IProtectedBuyRouter.reconcile.selector || s == IProtectedBuyRouter.rehedge.selector
+                || s == IProtectedBuyRouter.consolidate.selector || s == IProtectedBuyRouter.checkpoint.selector
+                || s == IProtectedBuyRouter.pokeOracle.selector
+        ) return KEEPER_MODULE;
+        if (
+            s == IProtectedBuyRouter.getPosition.selector || s == IProtectedBuyRouter.getBucket.selector
+                || s == IProtectedBuyRouter.positionList.selector || s == IProtectedBuyRouter.params.selector
+                || s == IProtectedBuyRouter.bucketCount.selector || s == IProtectedBuyRouter.accountHealthBps.selector
+                || s == IProtectedBuyRouter.positionEquityEth.selector
+                || s == IProtectedBuyRouter.positionClaimShares.selector
+        ) return VIEW_MODULE;
+        return address(0);
     }
 
-    /// @dev Fails closed once the upgrader is `address(0)` (frozen).
-    modifier onlyUpgrader() {
-        if (msg.sender != _upgrader || msg.sender == address(0)) revert Unauthorized();
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert Unauthorized();
         _;
     }
 
@@ -113,83 +152,19 @@ contract ProtectedBuyRouter is RouterBase {
         emit EntriesPauseSet(paused);
     }
 
-    // ------------------------------------------------------------------ upgrades
+    // ------------------------------------------------------------------ construction checks
 
-    /// @notice Replace the modules, then optionally run `migration` once, by delegatecall, to bring existing state in
-    ///         line with the new code. Holds the reentrancy lock throughout, so a migration may use the internal
-    ///         reconcile hook but no module function can re-enter.
-    function setModules(
-        address keeperModule_,
-        address[] calldata modules,
-        address migration,
-        bytes calldata migrationData
-    ) external onlyUpgrader nonReentrant {
-        _setModules(keeperModule_, modules);
-        if (migration != address(0)) {
-            (bool ok, bytes memory ret) = migration.delegatecall(migrationData);
-            if (!ok) {
-                assembly ("memory-safe") {
-                    revert(add(ret, 0x20), mload(ret))
-                }
-            }
-        }
-        emit ModulesUpdated(keeperModule_, modules, migration);
-    }
-
-    /// @notice Hand the upgrade role on. `address(0)` freezes the modules for good.
-    function setUpgrader(address newUpgrader) external onlyUpgrader {
-        _upgrader = newUpgrader;
-        emit UpgraderUpdated(newUpgrader);
-    }
-
-    function upgrader() external view returns (address) {
-        return _upgrader;
-    }
-
-    function keeperModule() external view returns (address) {
-        return _keeperModule;
-    }
-
-    function moduleOf(bytes4 selector) external view returns (address) {
-        return _moduleOf[selector];
-    }
-
-    function routes() external view returns (bytes4[] memory selectors, address[] memory modules) {
-        selectors = _routedSelectors;
-        modules = new address[](selectors.length);
-        for (uint256 i; i < selectors.length; i++) {
-            modules[i] = _moduleOf[selectors[i]];
-        }
-    }
-
-    /// @dev Clear the routing table and rebuild it from the modules' own selector lists.
-    function _setModules(address keeper, address[] memory modules) internal {
-        uint256 n = _routedSelectors.length;
-        for (uint256 i; i < n; i++) {
-            delete _moduleOf[_routedSelectors[i]];
-        }
-        delete _routedSelectors;
-
-        _route(keeper);
-        for (uint256 i; i < modules.length; i++) {
-            _route(modules[i]);
-        }
-        _keeperModule = keeper;
-    }
-
-    /// @dev A module must be built for this market (same Panoptic pool, WETH and Permit2: the immutables it was
-    ///      compiled with are the ones it will use on this router's storage), and may not claim a routed selector.
-    function _route(address module) internal {
+    /// @dev A module must have code, be built for this market (the immutables it was compiled with are the ones it
+    ///      will use on the proxy's storage) and this keeper, and every function it claims must be routed to it.
+    function _checkModule(address module) private view {
         if (
             module.code.length == 0 || IRouterModule(module).PANOPTIC_POOL() != address(PANOPTIC_POOL)
                 || IRouterModule(module).WETH() != address(WETH) || IRouterModule(module).PERMIT2() != address(PERMIT2)
+                || IRouterModule(module).KEEPER_MODULE() != KEEPER_MODULE
         ) revert InvalidModule(module);
         bytes4[] memory selectors = IRouterModule(module).routedSelectors();
         for (uint256 i; i < selectors.length; i++) {
-            bytes4 s = selectors[i];
-            if (_moduleOf[s] != address(0)) revert SelectorClash(s);
-            _moduleOf[s] = module;
-            _routedSelectors.push(s);
+            if (moduleOf(selectors[i]) != module) revert InvalidModule(module);
         }
     }
 }

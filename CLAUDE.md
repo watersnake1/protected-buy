@@ -10,9 +10,11 @@ deviating.
   via-IR). Tests may import the real contracts (`panoptic/PanopticPool.sol` defines `PanopticPoolV2`).
 - Router storage lives only in `src/router/RouterBase.sol`; the router and its modules (Buy/User/Keeper/View) share it
   via delegatecall. User and Keeper are ~1 KB under EIP-170: check `forge build --sizes` after changes.
-- Modules are upgradable (`setModules`, 7-day upgrader timelock; the router itself is fixed). Storage is append-only:
-  `pnpm check:layout` must pass, and `pnpm layout:snapshot` records an append. A new router function goes in a module
-  and in that module's `routedSelectors()`, and in `IProtectedBuyRouter`.
+- The router is an OpenZeppelin `TransparentUpgradeableProxy` (ProxyAdmin owned by a 7-day timelock); the
+  implementation forwards to four modules fixed at construction. Storage is append-only and set only in `initialize`
+  or a `reinitializer`, never in constructors: `pnpm check:layout` must pass, and `pnpm layout:snapshot` records an
+  append. A new router function goes in a module, in its `routedSelectors()`, in `ProtectedBuyRouter.moduleOf`, and
+  in `IProtectedBuyRouter`.
 - Tests run with `isolate = true` (Panoptic tracks price impact per transaction). In tests, use
   `vm.getBlockTimestamp()` rather than `block.timestamp` (via-IR can cache it). `makeAddr` addresses may have mainnet
   code: fork tests `vm.etch` them empty.

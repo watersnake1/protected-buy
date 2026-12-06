@@ -1,51 +1,53 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
+import {ITransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
+import {ProtectedBuyRouter} from "src/ProtectedBuyRouter.sol";
 import {IProtectedBuyRouterTypes as T, IProtectedBuyRouter} from "src/interfaces/IProtectedBuyRouter.sol";
 import {IPanopticPool} from "src/interfaces/IPanoptic.sol";
 import {IWETH} from "src/interfaces/IWETH.sol";
-import {RouterBase} from "src/router/RouterBase.sol";
+import {UserModule} from "src/router/UserModule.sol";
 import {MainnetAddresses as M} from "src/libraries/MainnetAddresses.sol";
 import {DeployLib} from "script/DeployLib.sol";
 import {RouterForkBase} from "./RouterForkBase.sol";
 
-/// @notice A module adding a function: runs on the router's storage once routed.
-contract ExtraModule is RouterBase {
-    constructor() RouterBase(IPanopticPool(M.PANOPTIC_POOL_USDC_WETH), ISignatureTransfer(M.PERMIT2), IWETH(M.WETH)) {}
-
-    function routedSelectors() external pure returns (bytes4[] memory s) {
-        s = new bytes4[](1);
-        s[0] = ExtraModule.positionsOpened.selector;
-    }
-
-    function positionsOpened() external view onlyDelegated returns (uint256) {
-        return nextPositionId - 1;
-    }
-}
-
-/// @notice A one-off migration, run by delegatecall from `setModules`.
-contract TestMigration is RouterBase {
+/// @notice A next version of the router: a new function, and a one-off migration run through `upgradeAndCall`.
+contract RouterV2 is ProtectedBuyRouter {
     error MigrationFailed();
 
-    constructor() RouterBase(IPanopticPool(M.PANOPTIC_POOL_USDC_WETH), ISignatureTransfer(M.PERMIT2), IWETH(M.WETH)) {}
+    constructor(ProtectedBuyRouter.Modules memory m)
+        ProtectedBuyRouter(IPanopticPool(M.PANOPTIC_POOL_USDC_WETH), ISignatureTransfer(M.PERMIT2), IWETH(M.WETH), m)
+    {}
 
-    function migrate(uint96 keeperBounty) external onlyDelegated {
-        if (!_reentrancyGuardEntered()) revert Unauthorized();
+    function positionsOpened() external view returns (uint256) {
+        return nextPositionId - 1;
+    }
+
+    function migrate(uint96 keeperBounty) external reinitializer(2) {
         _params.keeperBounty = keeperBounty;
     }
 
-    function fail() external pure {
-        revert MigrationFailed();
+    function fail() external reinitializer(2) {
+        if (nextPositionId != 0) revert MigrationFailed();
     }
 }
 
 /// @notice Claims to be a module but was built for another market.
 contract ForeignModule {
+    address public immutable KEEPER_MODULE;
+
+    constructor(address keeper) {
+        KEEPER_MODULE = keeper;
+    }
+
     function routedSelectors() external pure returns (bytes4[] memory s) {
         s = new bytes4[](1);
-        s[0] = bytes4(0x12345678);
+        s[0] = IProtectedBuyRouter.protectedBuy.selector;
     }
 
     function PANOPTIC_POOL() external pure returns (address) {
@@ -67,37 +69,40 @@ interface IExtra {
     function reconcileInternal() external;
 }
 
-/// @notice Replacing the router's modules: routing, access, rejection of bad modules, migrations, and that positions
-///         and accounting carry over unchanged.
+/// @notice The router as an OpenZeppelin TransparentUpgradeableProxy: wiring, who may upgrade, migrations, rejected
+///         releases, and that positions and accounting carry over an upgrade unchanged.
 contract UpgradeForkTest is RouterForkBase {
-    function _setModules(DeployLib.Modules memory m) internal {
+    function _proxy() internal view returns (ITransparentUpgradeableProxy) {
+        return ITransparentUpgradeableProxy(address(router));
+    }
+
+    function _releaseV2() internal returns (DeployLib.Release memory r) {
+        r = DeployLib.deployRelease(DeployLib.mainnetVenue());
+        r.implementation = new RouterV2(r.modules);
+    }
+
+    function _copy(ProtectedBuyRouter.Modules memory m) internal pure returns (ProtectedBuyRouter.Modules memory) {
+        return ProtectedBuyRouter.Modules(m.keeper, m.buy, m.user, m.view_);
+    }
+
+    function _upgrade(DeployLib.Release memory r, bytes memory data) internal {
         vm.prank(upgrader);
-        router.setModules(m.keeper, DeployLib.others(m), address(0), "");
+        dep.proxyAdmin.upgradeAndCall(_proxy(), address(r.implementation), data);
     }
 
-    function _withExtra(address[] memory list, address extra) internal pure returns (address[] memory out) {
-        out = new address[](list.length + 1);
-        for (uint256 i; i < list.length; i++) {
-            out[i] = list[i];
-        }
-        out[list.length] = extra;
-    }
+    // ------------------------------------------------------------------ wiring
 
-    // ------------------------------------------------------------------ routing
-
-    function test_fork_routes_matchModules() public {
-        DeployLib.Modules memory m = dep.modules;
-        assertEq(router.upgrader(), upgrader);
-        assertEq(router.keeperModule(), m.keeper);
+    function test_fork_proxy_wiring() public {
+        ProtectedBuyRouter.Modules memory m = dep.modules;
+        assertEq(DeployLib.adminOf(address(router)), address(dep.proxyAdmin));
+        assertEq(dep.proxyAdmin.owner(), upgrader);
+        assertEq(DeployLib.implementationOf(address(router)), address(dep.implementation));
+        assertEq(router.KEEPER_MODULE(), m.keeper);
         assertEq(router.moduleOf(IProtectedBuyRouter.protectedBuy.selector), m.buy);
         assertEq(router.moduleOf(IProtectedBuyRouter.unwind.selector), m.user);
         assertEq(router.moduleOf(IProtectedBuyRouter.getPosition.selector), m.view_);
         assertEq(router.moduleOf(IProtectedBuyRouter.rehedge.selector), m.keeper);
-        (bytes4[] memory sels, address[] memory mods) = router.routes();
-        assertEq(sels.length, 19, "5 keeper + 1 buy + 5 user + 8 view");
-        for (uint256 i; i < sels.length; i++) {
-            assertEq(router.moduleOf(sels[i]), mods[i]);
-        }
+        assertEq(router.nextPositionId(), 1);
 
         // unknown functions, and the keeper's internal reconcile hook, are not routed
         vm.expectRevert(T.UnknownFunction.selector);
@@ -107,6 +112,14 @@ contract UpgradeForkTest is RouterForkBase {
         // modules refuse direct calls
         vm.expectRevert(T.NotDelegated.selector);
         IProtectedBuyRouter(m.buy).protectedBuy(_buyParams(1000e6, 9000, 5000, T.RehedgeMode.TRAILING_PCT));
+        // the implementation is locked and only works through the proxy
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        dep.implementation.initialize(alice, alice, dep.adapter, params);
+        vm.expectRevert(T.NotDelegated.selector);
+        IProtectedBuyRouter(address(dep.implementation)).getPosition(1);
+        // and the proxy cannot be initialized twice
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        dep.router.initialize(alice, alice, dep.adapter, params);
     }
 
     // ------------------------------------------------------------------ upgrade with live positions
@@ -126,19 +139,10 @@ contract UpgradeForkTest is RouterForkBase {
         uint256[] memory list = router.positionList();
         int256 ins = router.insurance(1);
 
-        // new modules, plus one that adds a function
-        DeployLib.Modules memory m = DeployLib.deployModules(DeployLib.mainnetVenue());
-        address extra = address(new ExtraModule());
-        vm.prank(upgrader);
-        router.setModules(m.keeper, _withExtra(DeployLib.others(m), extra), address(0), "");
-
-        assertEq(router.keeperModule(), m.keeper);
-        assertEq(router.moduleOf(IProtectedBuyRouter.protectedBuy.selector), m.buy);
-        assertEq(router.moduleOf(IProtectedBuyRouter.claim.selector), m.user);
-        assertEq(router.moduleOf(IProtectedBuyRouter.params.selector), m.view_);
-        (bytes4[] memory sels,) = router.routes();
-        assertEq(sels.length, 20);
-        assertEq(IExtra(address(router)).positionsOpened(), 2, "new function runs on the router's storage");
+        DeployLib.Release memory r = _releaseV2();
+        _upgrade(r, "");
+        DeployLib.checkRelease(dep.router, r);
+        assertEq(IExtra(address(router)).positionsOpened(), 2, "new function runs on the proxy's storage");
 
         // same router, same records
         assertEq(abi.encode(router.getPosition(a)), abi.encode(pa), "position a");
@@ -150,6 +154,7 @@ contract UpgradeForkTest is RouterForkBase {
         assertEq(router.positionList(), list);
         assertEq(router.insurance(1), ins);
         assertEq(dep.router.balanceOf(alice, a), 1, "receipt");
+        assertEq(dep.router.owner(), timelock);
 
         // and everything keeps working on the new code
         vm.prank(alice);
@@ -162,114 +167,98 @@ contract UpgradeForkTest is RouterForkBase {
         _assertAccounting(_ids(a, c));
     }
 
-    function test_fork_upgrade_dropsFunctionsNoModuleClaims() public {
-        DeployLib.Modules memory m = dep.modules;
-        address[] memory two = new address[](2);
-        (two[0], two[1]) = (m.buy, m.user);
-        vm.prank(upgrader);
-        router.setModules(m.keeper, two, address(0), "");
-        (bytes4[] memory sels,) = router.routes();
-        assertEq(sels.length, 11);
-        assertEq(router.moduleOf(IProtectedBuyRouter.getPosition.selector), address(0));
-        vm.expectRevert(T.UnknownFunction.selector);
-        router.getPosition(1);
-
-        _setModules(m); // and back
-        router.getPosition(1);
-    }
-
     // ------------------------------------------------------------------ access
 
-    function test_fork_upgrade_onlyUpgrader() public {
-        DeployLib.Modules memory m = dep.modules;
-        address[] memory others = DeployLib.others(m);
+    function test_fork_upgrade_onlyProxyAdminOwner() public {
+        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.mainnetVenue());
         address[3] memory notUpgrader = [timelock, guardian, alice];
         for (uint256 i; i < notUpgrader.length; i++) {
             vm.startPrank(notUpgrader[i]);
-            vm.expectRevert(T.Unauthorized.selector);
-            router.setModules(m.keeper, others, address(0), "");
-            vm.expectRevert(T.Unauthorized.selector);
-            router.setUpgrader(notUpgrader[i]);
+            vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, notUpgrader[i]));
+            dep.proxyAdmin.upgradeAndCall(_proxy(), address(r.implementation), "");
+            // the proxy's own upgrade function only answers its ProxyAdmin; anyone else reaches the router
+            vm.expectRevert(T.UnknownFunction.selector);
+            _proxy().upgradeToAndCall(address(r.implementation), "");
             vm.stopPrank();
         }
+        // nor the upgrader, other than through the ProxyAdmin
+        vm.prank(upgrader);
+        vm.expectRevert(T.UnknownFunction.selector);
+        _proxy().upgradeToAndCall(address(r.implementation), "");
+        assertEq(DeployLib.implementationOf(address(router)), address(dep.implementation));
     }
 
     function test_fork_upgrade_handOverAndFreeze() public {
-        DeployLib.Modules memory m = dep.modules;
+        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.mainnetVenue());
         address next = makeAddr("next upgrader");
         vm.prank(upgrader);
-        router.setUpgrader(next);
-        assertEq(router.upgrader(), next);
+        dep.proxyAdmin.transferOwnership(next);
         vm.prank(upgrader);
-        vm.expectRevert(T.Unauthorized.selector);
-        router.setModules(m.keeper, DeployLib.others(m), address(0), "");
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, upgrader));
+        dep.proxyAdmin.upgradeAndCall(_proxy(), address(r.implementation), "");
         vm.prank(next);
-        router.setModules(m.keeper, DeployLib.others(m), address(0), "");
+        dep.proxyAdmin.upgradeAndCall(_proxy(), address(r.implementation), "");
+        DeployLib.checkRelease(dep.router, r);
 
-        // freeze: nobody can replace the modules again
+        // freeze: nobody can upgrade again
         vm.prank(next);
-        router.setUpgrader(address(0));
-        assertEq(router.upgrader(), address(0));
+        dep.proxyAdmin.renounceOwnership();
+        assertEq(dep.proxyAdmin.owner(), address(0));
         vm.prank(next);
-        vm.expectRevert(T.Unauthorized.selector);
-        router.setModules(m.keeper, DeployLib.others(m), address(0), "");
-        vm.prank(address(0));
-        vm.expectRevert(T.Unauthorized.selector);
-        router.setModules(m.keeper, DeployLib.others(m), address(0), "");
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, next));
+        dep.proxyAdmin.upgradeAndCall(_proxy(), address(dep.implementation), "");
     }
 
-    // ------------------------------------------------------------------ rejected module sets
+    // ------------------------------------------------------------------ rejected releases
 
-    function test_fork_upgrade_rejectsBadModules() public {
-        DeployLib.Modules memory m = dep.modules;
-        address[] memory others = DeployLib.others(m);
-        vm.startPrank(upgrader);
+    function test_fork_release_rejectsBadModules() public {
+        ProtectedBuyRouter.Modules memory m = dep.modules;
+        IPanopticPool pp = IPanopticPool(M.PANOPTIC_POOL_USDC_WETH);
+        ISignatureTransfer p2 = ISignatureTransfer(M.PERMIT2);
+        IWETH weth = IWETH(M.WETH);
 
-        // a selector claimed twice
-        vm.expectRevert(abi.encodeWithSelector(T.SelectorClash.selector, IProtectedBuyRouter.reconcile.selector));
-        router.setModules(m.keeper, _withExtra(others, m.keeper), address(0), "");
         // no code
-        vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, address(0)));
-        router.setModules(address(0), others, address(0), "");
+        ProtectedBuyRouter.Modules memory bad = _copy(m);
+        bad.view_ = alice;
         vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, alice));
-        router.setModules(m.keeper, _withExtra(others, alice), address(0), "");
+        new ProtectedBuyRouter(pp, p2, weth, bad);
         // built for another market
-        address foreign = address(new ForeignModule());
-        vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, foreign));
-        router.setModules(m.keeper, _withExtra(others, foreign), address(0), "");
-        vm.stopPrank();
-
-        assertEq(router.moduleOf(IProtectedBuyRouter.protectedBuy.selector), m.buy, "routing unchanged");
+        bad = _copy(m);
+        bad.buy = address(new ForeignModule(m.keeper));
+        vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, bad.buy));
+        new ProtectedBuyRouter(pp, p2, weth, bad);
+        // built for another keeper
+        bad = _copy(m);
+        bad.user = address(new UserModule(pp, p2, weth, makeAddr("other keeper")));
+        vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, bad.user));
+        new ProtectedBuyRouter(pp, p2, weth, bad);
+        // in the wrong place: its functions would not be routed to it
+        bad = _copy(m);
+        (bad.user, bad.view_) = (m.view_, m.user);
+        vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, m.view_));
+        new ProtectedBuyRouter(pp, p2, weth, bad);
     }
 
     // ------------------------------------------------------------------ migrations
 
     function test_fork_upgrade_runsMigrationOnce() public {
-        DeployLib.Modules memory m = dep.modules;
-        TestMigration mig = new TestMigration();
-        vm.prank(upgrader);
-        router.setModules(
-            m.keeper, DeployLib.others(m), address(mig), abi.encodeCall(TestMigration.migrate, (0.0005 ether))
-        );
-        assertEq(router.params().keeperBounty, 0.0005 ether, "migration wrote the router's storage");
-        // the migration is not routed afterwards
-        vm.expectRevert(T.UnknownFunction.selector);
-        TestMigration(address(router)).migrate(1);
+        _upgrade(_releaseV2(), abi.encodeCall(RouterV2.migrate, (0.0005 ether)));
+        assertEq(router.params().keeperBounty, 0.0005 ether, "migration wrote the proxy's storage");
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        RouterV2(payable(address(router))).migrate(1);
     }
 
     function test_fork_upgrade_failedMigrationRevertsEverything() public {
-        DeployLib.Modules memory fresh = DeployLib.deployModules(DeployLib.mainnetVenue());
-        TestMigration mig = new TestMigration();
+        DeployLib.Release memory r = _releaseV2();
         vm.prank(upgrader);
-        vm.expectRevert(TestMigration.MigrationFailed.selector);
-        router.setModules(fresh.keeper, DeployLib.others(fresh), address(mig), abi.encodeCall(TestMigration.fail, ()));
-        assertEq(router.keeperModule(), dep.modules.keeper, "old modules still in place");
-        assertEq(router.moduleOf(IProtectedBuyRouter.protectedBuy.selector), dep.modules.buy);
+        vm.expectRevert(RouterV2.MigrationFailed.selector);
+        dep.proxyAdmin.upgradeAndCall(_proxy(), address(r.implementation), abi.encodeCall(RouterV2.fail, ()));
+        assertEq(DeployLib.implementationOf(address(router)), address(dep.implementation), "old release in place");
     }
 
     // ------------------------------------------------------------------ through the timelock
 
-    /// @dev The mainnet deployment's upgrader is a 7-day timelock: holders see the proposal and can leave first.
+    /// @dev The mainnet ProxyAdmin is owned by a 7-day timelock: holders see the proposal and can leave first.
     function test_fork_upgrade_throughTimelock_holdersCanExitFirst() public {
         address multisig = makeAddr("multisig");
         vm.etch(multisig, "");
@@ -277,21 +266,22 @@ contract UpgradeForkTest is RouterForkBase {
         roles[0] = multisig;
         TimelockController tl = new TimelockController(7 days, roles, roles, address(0));
         vm.prank(upgrader);
-        router.setUpgrader(address(tl));
+        dep.proxyAdmin.transferOwnership(address(tl));
 
         _sellPuts(_targetStrike(9000), 100 ether);
         uint256 a = _buy(alice, 20_000e6);
 
-        DeployLib.Modules memory m = DeployLib.deployModules(DeployLib.mainnetVenue());
-        bytes memory data = DeployLib.setModulesCall(m);
+        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.mainnetVenue());
+        bytes memory data = DeployLib.upgradeCall(dep.router, r, "");
+        address admin = address(dep.proxyAdmin);
         vm.prank(multisig);
-        tl.schedule(address(router), 0, data, bytes32(0), bytes32(0), 7 days);
+        tl.schedule(admin, 0, data, bytes32(0), bytes32(0), 7 days);
 
         // not before the delay
         vm.warp(vm.getBlockTimestamp() + 6 days);
         vm.prank(multisig);
         vm.expectRevert();
-        tl.execute(address(router), 0, data, bytes32(0), bytes32(0));
+        tl.execute(admin, 0, data, bytes32(0), bytes32(0));
 
         // meanwhile alice leaves on the old code
         uint128 n = router.getPosition(a).notional;
@@ -302,8 +292,7 @@ contract UpgradeForkTest is RouterForkBase {
 
         vm.warp(vm.getBlockTimestamp() + 1 days);
         vm.prank(multisig);
-        tl.execute(address(router), 0, data, bytes32(0), bytes32(0));
-        assertEq(router.keeperModule(), m.keeper);
-        assertEq(router.moduleOf(IProtectedBuyRouter.protectedBuy.selector), m.buy);
+        tl.execute(admin, 0, data, bytes32(0), bytes32(0));
+        DeployLib.checkRelease(dep.router, r);
     }
 }

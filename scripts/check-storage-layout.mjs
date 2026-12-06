@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Storage layout guard for the upgradable router.
 //
-// The router's modules can be replaced (`setModules`), and every module runs on the router's storage. So:
-//   1. every module must have exactly the router's storage layout (state is declared only in RouterBase);
-//   2. the layout may only grow compatibly with the committed snapshot (contracts/storage-layout.json):
-//      existing variables keep their slot, offset and type; new variables come after them; structs may gain fields
-//      at the end only where they are mapping values (Leg, Position), never where they sit in arrays or directly in
-//      a slot (Bucket, Params), since that would move the data after them.
+// The router is an OpenZeppelin TransparentUpgradeableProxy; its implementation forwards most functions to modules,
+// which run on the proxy's storage too. So:
+//   1. every module must have exactly the implementation's storage layout (state is declared only in RouterBase);
+//   2. the layout may only grow compatibly with the committed snapshot (contracts/storage-layout.json), since a new
+//      implementation takes over the live proxy's storage: existing variables keep their slot, offset and type; new
+//      variables come after them; structs may gain fields at the end only where they are mapping values (Leg,
+//      Position), never where they sit in arrays or directly in a slot (Bucket, Params), since that would move the
+//      data after them.
 //
 //   node scripts/check-storage-layout.mjs           check (CI)
 //   node scripts/check-storage-layout.mjs --write   check modules against the router, then update the snapshot
@@ -116,7 +118,7 @@ for (const [id, t] of Object.entries(snap.types)) {
 
 if (errors.length) {
   console.error(`Storage layout is not upgrade-compatible:\n  ${errors.join('\n  ')}`)
-  console.error('A live router cannot take modules built on this layout. See RouterBase for the rules.')
+  console.error('A live router cannot be upgraded to code built on this layout. See RouterBase for the rules.')
   process.exit(1)
 }
 const added = router.storage.slice(snap.storage.length)

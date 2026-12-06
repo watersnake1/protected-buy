@@ -6,8 +6,9 @@ import {TimelockController} from "@openzeppelin/contracts/governance/TimelockCon
 import {DeployLib} from "./DeployLib.sol";
 import {DeployScript} from "./DeployScript.sol";
 
-/// @notice Deploys the Protected Buy Router on Ethereum mainnet: parameters owned by a 48-hour TimelockController,
-///         module upgrades by a separate 7-day one, so holders have a week to exit before new code runs.
+/// @notice Deploys the Protected Buy Router on Ethereum mainnet as an OpenZeppelin TransparentUpgradeableProxy:
+///         parameters owned by a 48-hour TimelockController, the proxy's ProxyAdmin (upgrades) by a separate 7-day
+///         one, so holders have a week to exit before new code runs.
 /// @dev Env: MULTISIG (proposer, executor and canceller of both timelocks; must be a contract such as a Safe, unless
 ///      ALLOW_EOA_MULTISIG=true), GUARDIAN (may pause new entries; defaults to MULTISIG), DEPLOYMENTS_FILE (default
 ///      deployments/mainnet.json on a real broadcast, deployments/mainnet.fork.json otherwise).
@@ -52,6 +53,8 @@ contract Deploy is DeployScript {
         vm.serializeAddress(k, "timelock", address(timelock));
         vm.serializeAddress(k, "upgradeTimelock", address(upgradeTimelock));
         vm.serializeAddress(k, "swapAdapter", address(d.adapter));
+        vm.serializeAddress(k, "proxyAdmin", address(d.proxyAdmin));
+        vm.serializeAddress(k, "implementation", address(d.implementation));
         vm.serializeAddress(k, "keeperModule", d.modules.keeper);
         vm.serializeAddress(k, "buyModule", d.modules.buy);
         vm.serializeAddress(k, "userModule", d.modules.user);
@@ -59,8 +62,10 @@ contract Deploy is DeployScript {
         vm.writeJson(vm.serializeAddress(k, "router", address(d.router)), out);
 
         console2.log("TimelockController (params, 48h)", address(timelock));
-        console2.log("TimelockController (upgrades, 7d)", address(upgradeTimelock));
-        console2.log("ProtectedBuyRouter", address(d.router));
+        console2.log("TimelockController (upgrades: owns the ProxyAdmin, 7d)", address(upgradeTimelock));
+        console2.log("ProtectedBuyRouter (proxy)", address(d.router));
+        console2.log("ProxyAdmin", address(d.proxyAdmin));
+        console2.log("implementation", address(d.implementation));
         console2.log("KeeperModule", d.modules.keeper);
         console2.log("BuyModule", d.modules.buy);
         console2.log("UserModule", d.modules.user);
