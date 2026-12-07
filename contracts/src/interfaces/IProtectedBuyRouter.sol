@@ -148,10 +148,32 @@ interface IProtectedBuyRouterTypes {
     error NotHedgeable();
     error EthTransferFailed();
     error NotDelegated();
+    error UnknownFunction();
+    error InvalidModule(address module);
+}
+
+/// @title Router module
+/// @notice What a router implementation checks of its modules when it is deployed.
+interface IRouterModule {
+    /// @notice The router functions this module serves; the router forwards them here by delegatecall.
+    function routedSelectors() external pure returns (bytes4[] memory);
+
+    /// @notice The market and asset the module was built for; they must match the router's.
+    function PANOPTIC_POOL() external view returns (address);
+
+    function ASSET() external view returns (address);
+
+    function WETH() external view returns (address);
+
+    function PERMIT2() external view returns (address);
+
+    /// @notice The keeper module this module sends the internal reconcile hook to.
+    function KEEPER_MODULE() external view returns (address);
 }
 
 /// @title Protected Buy Router: external interface
-/// @dev The router serves some of these functions itself and forwards the rest to its modules (same storage).
+/// @dev Served by a TransparentUpgradeableProxy. Its implementation serves some of these functions itself and forwards
+///      the rest to its modules (same storage).
 interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
     // ------------------------------------------------------------------ user functions
 
@@ -229,6 +251,8 @@ interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
     /// @notice Native-ETH wrapper: ETH is taken and paid for whichever of the asset and quote is WETH.
     function WETH() external view returns (address);
 
+    function PERMIT2() external view returns (address);
+
     function MAX_BOUNTY() external view returns (uint96);
 
     function swapAdapter() external view returns (address);
@@ -244,4 +268,20 @@ interface IProtectedBuyRouter is IProtectedBuyRouterTypes {
     function setGuardian(address newGuardian) external;
 
     function setEntriesPaused(bool paused) external;
+
+    // ------------------------------------------------------------------ implementation
+
+    // The router is an OpenZeppelin TransparentUpgradeableProxy; these describe its current implementation. Upgrades
+    // go through the proxy's ProxyAdmin (owned by the upgrade timelock), not through the router.
+
+    /// @notice The module serving `selector`, or `address(0)`.
+    function moduleOf(bytes4 selector) external view returns (address);
+
+    function KEEPER_MODULE() external view returns (address);
+
+    function BUY_MODULE() external view returns (address);
+
+    function USER_MODULE() external view returns (address);
+
+    function VIEW_MODULE() external view returns (address);
 }

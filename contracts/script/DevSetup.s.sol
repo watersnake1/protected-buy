@@ -35,7 +35,8 @@ contract DevSetup is Script {
         require(pp.numberOfLegs(deployer) == 0, "DevSetup: seller already has positions, restart anvil first");
 
         // 1. factory + USDC/WETH
-        DeployLib.Deployment memory d = DeployLib.deployMainnet(deployer, deployer, deployer, DeployLib.defaultParams());
+        DeployLib.Deployment memory d =
+            DeployLib.deployMainnet(deployer, deployer, deployer, deployer, DeployLib.defaultParams());
         factory = address(d.factory);
         router = address(d.router);
 
@@ -61,7 +62,7 @@ contract DevSetup is Script {
             d.factory,
             IPanopticPool(M.PANOPTIC_POOL_WBTC_USDC),
             IERC20(M.WBTC),
-            DeployLib.config(deployer, deployer, p, 100_000)
+            DeployLib.config(deployer, deployer, deployer, p, 100_000)
         );
         _sell(IPanopticPool(M.PANOPTIC_POOL_WBTC_USDC), btc.router.CT_QUOTE(), forBtcSellers, p, floors, 0, true);
 
@@ -71,7 +72,7 @@ contract DevSetup is Script {
             d.factory,
             IPanopticPool(M.PANOPTIC_POOL_WBTC_WETH),
             IERC20(M.WBTC),
-            DeployLib.config(deployer, deployer, q, 100_000)
+            DeployLib.config(deployer, deployer, deployer, q, 100_000)
         );
         IWETH(M.WETH).deposit{value: 300 ether}();
         _sell(IPanopticPool(M.PANOPTIC_POOL_WBTC_WETH), btcEth.router.CT_QUOTE(), 300 ether, q, floors, 0, true);

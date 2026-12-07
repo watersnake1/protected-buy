@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
 import {IUniswapV3Pool} from "univ3-core/interfaces/IUniswapV3Pool.sol";
@@ -14,24 +15,30 @@ import {ProtectedBuyRouter} from "./ProtectedBuyRouter.sol";
 
 /// @title ProtectedBuyFactory
 /// @notice Deploys one Protected Buy Router per Panoptic market and keeps the list of markets.
-/// @dev A router is four contracts of ~23 KB each (router, user, keeper and view modules). The factory cannot contain
-///      their bytecode (EIP-170), and deploying all four in one transaction would pass the per-transaction gas cap
-///      (EIP-7825). So a market is built in stages, one contract per transaction:
+/// @dev A router is an OpenZeppelin TransparentUpgradeableProxy in front of an implementation that forwards to four
+///      modules (keeper, buy, user, view) of up to ~23 KB each. The factory cannot contain their bytecode (EIP-170),
+///      and deploying them all in one transaction would pass the per-transaction gas cap (EIP-7825). So a market is
+///      built in stages, one transaction each:
 ///        1. `createMarket` (owner): checks the market, deploys its swap adapter and fixes the configuration.
-///        2. `deployNext` x4 (anyone): deploys the keeper, user and view modules, then the router. Each call brings
-///           the contract's creation code; the factory accepts it only if its hash is the one approved at
-///           construction, and appends the constructor arguments itself. So whoever sends the code, the result is
-///           the reviewed code wired to this market.
+///        2. `deployNext` x5 (anyone): deploys the keeper, buy, user and view modules, then the implementation and
+///           the proxy in front of it. Each call brings the contract's creation code; the factory accepts it only if
+///           its hash is the one approved at construction, and appends the constructor arguments itself. So whoever
+///           sends the code, the result is the reviewed code wired to this market. The proxy (OpenZeppelin's, part of
+///           this factory's code) is initialized in the same transaction, and its ProxyAdmin belongs to the
+///           configuration's `upgrader` (a timelock with a longer delay than the owner's).
 ///      The factory owner decides which markets exist and with which parameters; each router then belongs to the
-///      owner named in its configuration (the timelock).
+///      owner named in its configuration (the timelock). Upgrades do not go through the factory: the upgrader points
+///      a market's proxy at a new release with `ProxyAdmin.upgradeAndCall`. The approved hashes only cover the code a
+///      market starts with.
 contract ProtectedBuyFactory {
     /// @notice The next contract a market needs, or LIVE once its router is deployed.
     enum Stage {
         NONE,
         KEEPER,
+        BUY,
         USER,
         VIEW,
-        ROUTER,
+        ROUTER, // implementation and proxy
         LIVE
     }
 
@@ -39,6 +46,7 @@ contract ProtectedBuyFactory {
     struct Config {
         address owner; // router owner (timelock)
         address guardian; // may pause new entries without delay
+        address upgrader; // owner of the router's ProxyAdmin (TimelockController with a longer delay than `owner`)
         IProtectedBuyRouterTypes.Params params;
         uint96 maxBounty; // cap on keeper/liquidation bounties, in asset units
     }
@@ -49,10 +57,12 @@ contract ProtectedBuyFactory {
         IERC20 quote;
         IUniswapV3Pool swapPool;
         ISwapAdapter adapter;
-        address keeperModule;
+        address keeperModule; // modules and implementation as deployed; after an upgrade, ask the router
+        address buyModule;
         address userModule;
         address viewModule;
-        address router;
+        address implementation;
+        address router; // the proxy
         Stage stage;
     }
 
@@ -82,6 +92,7 @@ contract ProtectedBuyFactory {
     ISignatureTransfer public immutable PERMIT2;
     IWETH public immutable WETH;
     bytes32 public immutable KEEPER_CODE_HASH;
+    bytes32 public immutable BUY_CODE_HASH;
     bytes32 public immutable USER_CODE_HASH;
     bytes32 public immutable VIEW_CODE_HASH;
     bytes32 public immutable ROUTER_CODE_HASH;
@@ -91,13 +102,14 @@ contract ProtectedBuyFactory {
     mapping(bytes32 key => Config) internal _configs;
     bytes32[] public marketKeys;
 
-    /// @param codeHashes keccak256 of the creation code of KeeperModule, UserModule, ViewModule, ProtectedBuyRouter.
-    constructor(address owner_, ISignatureTransfer permit2, IWETH weth, bytes32[4] memory codeHashes) {
+    /// @param codeHashes keccak256 of the creation code of KeeperModule, BuyModule, UserModule, ViewModule and
+    ///        ProtectedBuyRouter (the implementation).
+    constructor(address owner_, ISignatureTransfer permit2, IWETH weth, bytes32[5] memory codeHashes) {
         owner = owner_;
         PERMIT2 = permit2;
         WETH = weth;
-        (KEEPER_CODE_HASH, USER_CODE_HASH, VIEW_CODE_HASH, ROUTER_CODE_HASH) =
-        (codeHashes[0], codeHashes[1], codeHashes[2], codeHashes[3]);
+        (KEEPER_CODE_HASH, BUY_CODE_HASH, USER_CODE_HASH, VIEW_CODE_HASH, ROUTER_CODE_HASH) =
+        (codeHashes[0], codeHashes[1], codeHashes[2], codeHashes[3], codeHashes[4]);
     }
 
     modifier onlyOwner() {
@@ -152,18 +164,32 @@ contract ProtectedBuyFactory {
     }
 
     /// @notice Deploy the market's next contract from `creationCode`, which must hash to the approved code for that
-    ///         stage. The factory appends the constructor arguments. Callable by anyone.
+    ///         stage. The factory appends the constructor arguments. Callable by anyone. The last stage deploys the
+    ///         implementation, then the proxy (the router), initialized with the market's configuration; it returns
+    ///         the proxy.
     function deployNext(bytes32 key, bytes calldata creationCode) external returns (address deployed) {
         Market storage m = _markets[key];
         Stage s = m.stage;
         if (s == Stage.NONE || s == Stage.LIVE) revert WrongStage();
         if (keccak256(creationCode) != _codeHash(s)) revert UnapprovedCode();
 
-        deployed = Create2.deploy(0, key, bytes.concat(creationCode, _constructorArgs(m, _configs[key], s)));
-        if (s == Stage.KEEPER) m.keeperModule = deployed;
-        else if (s == Stage.USER) m.userModule = deployed;
-        else if (s == Stage.VIEW) m.viewModule = deployed;
-        else m.router = deployed;
+        Config storage c = _configs[key];
+        deployed = Create2.deploy(0, key, bytes.concat(creationCode, _constructorArgs(m, c, s)));
+        if (s == Stage.KEEPER) {
+            m.keeperModule = deployed;
+        } else if (s == Stage.BUY) {
+            m.buyModule = deployed;
+        } else if (s == Stage.USER) {
+            m.userModule = deployed;
+        } else if (s == Stage.VIEW) {
+            m.viewModule = deployed;
+        } else {
+            m.implementation = deployed;
+            bytes memory init =
+                abi.encodeCall(ProtectedBuyRouter.initialize, (c.owner, c.guardian, m.adapter, c.params));
+            deployed = address(new TransparentUpgradeableProxy{salt: key}(deployed, c.upgrader, init));
+            m.router = deployed;
+        }
         m.stage = Stage(uint8(s) + 1);
         emit Deployed(key, s, deployed);
         if (m.stage == Stage.LIVE) emit MarketLive(key, deployed);
@@ -171,6 +197,7 @@ contract ProtectedBuyFactory {
 
     function _codeHash(Stage s) internal view returns (bytes32) {
         if (s == Stage.KEEPER) return KEEPER_CODE_HASH;
+        if (s == Stage.BUY) return BUY_CODE_HASH;
         if (s == Stage.USER) return USER_CODE_HASH;
         if (s == Stage.VIEW) return VIEW_CODE_HASH;
         return ROUTER_CODE_HASH;
@@ -178,23 +205,15 @@ contract ProtectedBuyFactory {
 
     function _constructorArgs(Market storage m, Config storage c, Stage s) internal view returns (bytes memory) {
         if (s == Stage.KEEPER) return abi.encode(m.panopticPool, m.asset, PERMIT2, WETH);
-        if (s == Stage.USER || s == Stage.VIEW) {
-            return abi.encode(m.panopticPool, m.asset, PERMIT2, WETH, m.keeperModule);
-        }
+        if (s != Stage.ROUTER) return abi.encode(m.panopticPool, m.asset, PERMIT2, WETH, m.keeperModule);
         return abi.encode(
-            ProtectedBuyRouter.Init({
-                panopticPool: m.panopticPool,
-                asset: m.asset,
-                adapter: m.adapter,
-                permit2: PERMIT2,
-                weth: WETH,
-                owner: c.owner,
-                guardian: c.guardian,
-                params: c.params,
-                maxBounty: c.maxBounty,
-                userModule: m.userModule,
-                keeperModule: m.keeperModule,
-                viewModule: m.viewModule
+            m.panopticPool,
+            m.asset,
+            PERMIT2,
+            WETH,
+            c.maxBounty,
+            ProtectedBuyRouter.Modules({
+                keeper: m.keeperModule, buy: m.buyModule, user: m.userModule, view_: m.viewModule
             })
         );
     }

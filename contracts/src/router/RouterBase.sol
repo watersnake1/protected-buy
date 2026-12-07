@@ -40,6 +40,12 @@ import {AccountingLib} from "../libraries/AccountingLib.sol";
 ///      - The insurance fund is a signed share balance per token. It collects entry fees, pays keeper bounties and
 ///        absorbs cross-token and insolvency deficits at exit.
 ///      Storage layout must stay identical across the router and the modules: add state only here.
+///      The router runs behind an OpenZeppelin TransparentUpgradeableProxy, so this layout must also stay compatible
+///      with every live proxy: append new variables at the end, never reorder, retype or remove one, and never add
+///      fields to `Bucket` (it is stored in an array; put new per-bucket data in a new mapping). Fields may be
+///      appended to `Leg` and `Position`, which live in mappings. `pnpm check:layout` compares the layout with the
+///      committed snapshot. State is set in `initialize`, never in a constructor or a declaration: those run on the
+///      implementation, not on the proxy.
 abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
@@ -80,7 +86,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     uint8 internal immutable VEGOID;
     uint256 internal immutable QUOTE_TOKEN_TYPE;
     address internal immutable SELF; // this deployment; modules refuse direct calls
-    address public immutable KEEPER_MODULE;
+    address public immutable KEEPER_MODULE; // reconcile logic, reached by delegatecall from the other modules
 
     // ------------------------------------------------------------------ storage
 
@@ -141,7 +147,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
 
     mapping(uint256 positionId => Position) internal _positions;
     mapping(uint256 positionId => address) public ownerOf;
-    uint256 public nextPositionId = 1;
+    uint256 public nextPositionId; // set to 1 by `initialize`
 
     int256[2] public insurance; // signed share balances [quote, asset]
     uint256[2] internal _lastShares; // share balances at the end of the last router action

@@ -6,6 +6,7 @@ import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
 import {TokenId} from "panoptic/types/TokenId.sol";
 import {IPanopticPool} from "../interfaces/IPanoptic.sol";
 import {IWETH} from "../interfaces/IWETH.sol";
+import {IProtectedBuyRouter} from "../interfaces/IProtectedBuyRouter.sol";
 import {RouterBase} from "./RouterBase.sol";
 
 /// @title ViewModule
@@ -15,6 +16,19 @@ contract ViewModule is RouterBase {
     constructor(IPanopticPool panopticPool, IERC20 asset, ISignatureTransfer permit2, IWETH weth, address keeperModule)
         RouterBase(panopticPool, asset, permit2, weth, keeperModule)
     {}
+
+    /// @notice The router functions this module serves.
+    function routedSelectors() external pure returns (bytes4[] memory s) {
+        s = new bytes4[](8);
+        s[0] = IProtectedBuyRouter.params.selector;
+        s[1] = IProtectedBuyRouter.bucketCount.selector;
+        s[2] = IProtectedBuyRouter.getPosition.selector;
+        s[3] = IProtectedBuyRouter.getBucket.selector;
+        s[4] = IProtectedBuyRouter.positionList.selector;
+        s[5] = IProtectedBuyRouter.accountHealthBps.selector;
+        s[6] = IProtectedBuyRouter.positionEquityAsset.selector;
+        s[7] = IProtectedBuyRouter.positionClaimShares.selector;
+    }
 
     function params() external view onlyDelegated returns (Params memory) {
         return _params;

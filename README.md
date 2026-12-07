@@ -15,7 +15,8 @@ contracts/          Foundry project (Solidity 0.8.26, Cancun, via-IR)
   src/              ProtectedBuyFactory, ProtectedBuyRouter + router/ modules, adapters/, libraries/, interfaces/
   test/unit/        library unit tests
   test/fork/        mainnet-fork tests against live Panoptic markets (skip when MAINNET_RPC_URL is unset)
-  script/           Deploy.s.sol (mainnet: factory + USDC/WETH router behind a 48 h TimelockController), DeployLib.sol, SeedLib.sol,
+  script/           Deploy.s.sol (mainnet: factory + USDC/WETH router, 48 h params timelock, 7 d upgrade timelock),
+                    DeployLib.sol, UpgradeRouter.s.sol + ExecuteUpgrade.s.sol (proxy upgrades), SeedLib.sol,
                     DevSetup.s.sol (anvil fork), sepolia/ (Panoptic + router + seeding)
   deployments/      deployed addresses per network
   lib/              git submodules (see below)
@@ -67,7 +68,8 @@ Panoptic has no usable Uniswap v3 market on Sepolia, so the Sepolia deployment b
 
 1. Deploy Panoptic V2 core for v3 pools, with mainnet's live risk parameters, and a market on Sepolia's Uniswap v3
    USDC/WETH 5 bps pool (Circle test USDC).
-2. Deploy the router behind a `TimelockController`.
+2. Deploy the factory and, through it, the USDC/WETH router (a `TransparentUpgradeableProxy`) owned by a
+   `TimelockController`, with a second one owning its `ProxyAdmin` (upgrades).
 3. Optionally, seed seller liquidity: swap some Sepolia ETH for test USDC and sell puts on the router's grid strikes.
 
 Needs `SEPOLIA_RPC_URL` and `ETHERSCAN_API_KEY` in `.env`, and a keystore for the deployer.
@@ -82,7 +84,15 @@ pnpm deploy:sepolia --dry-run --steps panoptic,router,seed    # terminal 2
 # then for real (broadcasts, verifies on Etherscan)
 pnpm deploy:sepolia                       # steps 1 and 2
 pnpm deploy:sepolia --steps seed          # step 3: spends SEED_ETH (default 1) Sepolia ETH
+
+# upgrade the router (after `pnpm check:layout`): deploy a release and schedule it, then execute after UPGRADE_DELAY
+pnpm deploy:sepolia --steps upgrade
+pnpm deploy:sepolia --steps upgrade-execute   # dry runs skip the fork's clock ahead
 ```
+
+The upgrade steps need the deployer to be the upgrade timelock's proposer and executor, which it is unless `MULTISIG`
+was set. The pending upgrade is recorded in `contracts/deployments/sepolia-upgrade.json`; `upgrade-execute` writes the
+new implementation and module addresses into `sepolia-router.json`.
 
 Addresses are recorded in `contracts/deployments/sepolia-panoptic.json` and `sepolia-router.json`; dry runs write
 `*.fork.json` files and `contracts/broadcast-fork/` instead (both git-ignored). The script for each step documents its
@@ -91,9 +101,10 @@ variables:
 | Variable | Default | Used by |
 | --- | --- | --- |
 | `PANOPTIC_ADMIN` | deployer | step 1: Panoptic guardian admin, treasurer, risk-engine proxy owner |
-| `MULTISIG` | deployer | step 2: timelock proposer, executor and canceller |
+| `MULTISIG` | deployer | step 2: proposer, executor and canceller of both timelocks |
 | `GUARDIAN` | `MULTISIG` | step 2: may pause new entries |
 | `TIMELOCK_DELAY` | 3600 (1 hour) | step 2 (mainnet uses 48 hours) |
+| `UPGRADE_DELAY` | 7200 (2 hours) | step 2: upgrade timelock, owner of the `ProxyAdmin` (mainnet uses 7 days) |
 | `SEED_ETH` | 1 ether | step 3: Sepolia ETH swapped for the seller's USDC |
 | `SELL_ETH_PER_STRIKE` | sized from collateral | step 3 |
 | `TEST_WALLET`, `TEST_WALLET_USDC` | none | step 3: send test USDC (6 decimals) to a wallet for trying buys |
@@ -147,19 +158,65 @@ Mainnet addresses live in `contracts/src/libraries/MainnetAddresses.sol`, mirror
 
 ## Deploying
 
-`script/Deploy.s.sol` deploys the factory and, through it, the USDC/WETH market (swap adapter, three modules,
-router), owned by a 48-hour `TimelockController`; the factory is then handed to the timelock. `MULTISIG` (required) is the timelock's proposer, executor and canceller; `GUARDIAN` (optional,
-defaults to `MULTISIG`) can pause new entries. Use an encrypted keystore, not a private key in `.env`:
+`script/Deploy.s.sol` deploys the factory and, through it, the USDC/WETH market: swap adapter, four modules, the
+router implementation and the router itself, an OpenZeppelin `TransparentUpgradeableProxy`. Parameters are owned by a
+48-hour `TimelockController`, which also gets the factory, and the proxy's `ProxyAdmin` (upgrades) by a separate 7-day
+one. `MULTISIG` (required) is the proposer, executor and canceller of both, and must be a contract such as a Safe
+(`ALLOW_EOA_MULTISIG=true` overrides that, for rehearsals). `GUARDIAN` (optional, defaults to `MULTISIG`) can pause
+new entries. The script checks the wiring after deploying and records the addresses in
+`contracts/deployments/mainnet.json`. Use an encrypted keystore, not a private key in `.env`:
 
 ```sh
 cast wallet import deployer --interactive
-cd contracts && MULTISIG=0x... forge script script/Deploy.s.sol --rpc-url mainnet --account deployer --broadcast --verify
+cd contracts
+MULTISIG=0xSafe... forge script script/Deploy.s.sol --rpc-url mainnet                  # rehearse (simulation only)
+MULTISIG=0xSafe... forge script script/Deploy.s.sol --rpc-url mainnet --account deployer --broadcast --verify
+```
+
+Simulations, and runs against anvil, record to `deployments/*.fork.json` (git-ignored), never to the real record. To
+rehearse the whole thing with transactions, broadcast to `pnpm anvil:fork` (`--rpc-url anvil --unlocked --sender
+<anvil account>`, `MULTISIG=<that account> ALLOW_EOA_MULTISIG=true`).
+
+### Upgrading the router
+
+Each market's router is its own proxy, and its address never changes. A release, a new implementation with its four
+modules (buy, user, keeper, view) built for that market, replaces the code through the router's `ProxyAdmin`, owned by
+the 7-day upgrade timelock, and the router keeps its positions, collateral and receipts. Upgrades do not go through the
+factory, so upgrade each market separately (one `ROUTER` at a time). See `docs/implementation-notes.md` §5 for the
+rules.
+
+```sh
+pnpm check:layout        # first: storage must only grow (CI runs this too)
+cd contracts
+ROUTER=0x... SALT=0x...01 forge script script/UpgradeRouter.s.sol --rpc-url mainnet --account deployer --broadcast --verify
+```
+
+This deploys the release and writes `deployments/mainnet-upgrade.json`. That file has:
+- `scheduleCalldata`: the Safe sends it to the upgrade timelock (`upgrader`); it calls `ProxyAdmin.upgradeAndCall`.
+- `executeCalldata`: the Safe sends it there once the 7 days are up.
+- `operationId`: to track the proposal.
+
+Use a new `SALT` for each upgrade. Holders can see the scheduled operation and leave during the delay. After the
+Safe has executed the upgrade, check it and record the new release:
+
+```sh
+DEPLOYMENTS_FILE=deployments/mainnet.json forge script script/ExecuteUpgrade.s.sol --rpc-url mainnet
+```
+
+When the broadcaster can propose and execute itself (Sepolia, or a rehearsal on anvil), `SCHEDULE=true` makes
+`UpgradeRouter` schedule the upgrade, and `ExecuteUpgrade` with `--broadcast` executes it. When the broadcaster owns
+the `ProxyAdmin` itself (`pnpm dev:setup` routers), `UpgradeRouter` upgrades at once:
+
+```sh
+cd contracts && ROUTER=<router from frontend/.env.local> forge script script/UpgradeRouter.s.sol --rpc-url anvil \
+  --broadcast --unlocked --sender 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 ```
 
 ### Adding a market
 
 A market is a Panoptic V2 market on a Uniswap v3 pool plus the token to protect on it. The factory owner calls
-`createMarket(panopticPool, asset, config)`; then anyone calls `deployNext(key, creationCode)` four times with the
-keeper module, user module, view module and router creation code (`DeployLib.addMarket` does all five). Choose
+`createMarket(panopticPool, asset, config)`; then anyone calls `deployNext(key, creationCode)` five times with the
+keeper, buy, user and view module and router implementation creation code; the last call also deploys the market's
+proxy, with its `ProxyAdmin` owned by `config.upgrader` (`DeployLib.addMarket` does all six). Choose
 `config.params` for the pool: `gridSpacing` must be a multiple of its tick spacing (60 on 0.3% pools), and the
 bounties and `maxBounty` are in the asset's units. See `docs/implementation-notes.md` §6.

@@ -9,20 +9,32 @@ import {TokenId} from "panoptic/types/TokenId.sol";
 import {IPanopticPool} from "../interfaces/IPanoptic.sol";
 import {IWETH} from "../interfaces/IWETH.sol";
 import {BucketLib} from "../libraries/BucketLib.sol";
+import {IProtectedBuyRouter} from "../interfaces/IProtectedBuyRouter.sol";
 import {RouterBase} from "./RouterBase.sol";
 
 /// @title KeeperModule
 /// @notice Permissionless upkeep for the Protected Buy Router: reconcile, rehedge, consolidate, checkpoint.
 /// @dev Runs only through the router's delegatecall, on the router's storage. Also serves the router's internal
-///      reconcile hook (`reconcileInternal`), which is only accepted while the router holds its reentrancy lock.
+///      reconcile hook (`reconcileInternal`), which is only accepted while the router holds its reentrancy lock. That
+///      hook is called by delegatecall to `KEEPER_MODULE`, not routed, so it cannot be reached from outside.
 contract KeeperModule is RouterBase {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
     using SafeCast for int256;
 
     constructor(IPanopticPool panopticPool, IERC20 asset, ISignatureTransfer permit2, IWETH weth)
-        RouterBase(panopticPool, asset, permit2, weth, address(0))
+        RouterBase(panopticPool, asset, permit2, weth, address(this))
     {}
+
+    /// @notice The router functions this module serves.
+    function routedSelectors() external pure returns (bytes4[] memory s) {
+        s = new bytes4[](5);
+        s[0] = IProtectedBuyRouter.reconcile.selector;
+        s[1] = IProtectedBuyRouter.rehedge.selector;
+        s[2] = IProtectedBuyRouter.consolidate.selector;
+        s[3] = IProtectedBuyRouter.checkpoint.selector;
+        s[4] = IProtectedBuyRouter.pokeOracle.selector;
+    }
 
     /// @notice Internal reconcile hook used by the router and the user module before they act.
     function reconcileInternal() external onlyDelegated {

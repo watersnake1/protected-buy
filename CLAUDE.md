@@ -12,8 +12,14 @@ and flag new divergences rather than silently deviating.
   creation-code hashes; `script/DeployLib.sol` does the stages). Production code says *asset* (the token bought and
   protected, ETH on USDC/WETH) and *quote* (the token paid, USDC); tests and scripts on the real USDC/WETH market keep
   ETH/USDC names. Native ETH is only a convenience for whichever side is WETH (`_pull`/`_send` in `RouterBase`).
-- Router storage lives only in `src/router/RouterBase.sol`; the router and its modules (User/Keeper/View) share it via
-  delegatecall. Each is ~1-1.3 KB under EIP-170: check `forge build --sizes` after changes.
+- Router storage lives only in `src/router/RouterBase.sol`; the router and its modules (Buy/User/Keeper/View) share it
+  via delegatecall. User and Keeper are ~1 KB under EIP-170: check `forge build --sizes` after changes.
+- Each router is an OpenZeppelin `TransparentUpgradeableProxy` (ProxyAdmin owned by a 7-day timelock, the factory
+  config's `upgrader`); the implementation forwards to four modules fixed at construction. Storage is append-only and
+  set only in `initialize` or a `reinitializer`, never in constructors: `pnpm check:layout` must pass, and
+  `pnpm layout:snapshot` records an append. A new router function goes in a module, in its `routedSelectors()`, in
+  `ProtectedBuyRouter.moduleOf`, and in `IProtectedBuyRouter`. Changing a module or the implementation changes the
+  factory's code hashes (`DeployLib.codeHashes`).
 - Tests run with `isolate = true` (Panoptic tracks price impact per transaction). In tests, use
   `vm.getBlockTimestamp()` rather than `block.timestamp` (via-IR can cache it). `makeAddr` addresses may have mainnet
   code: fork tests `vm.etch` them empty.
@@ -32,4 +38,4 @@ and flag new divergences rather than silently deviating.
 - Sepolia: `pnpm deploy:sepolia` (rehearse with `--dry-run` on `pnpm anvil:fork:sepolia`). Scripts that deploy
   Panoptic must not import the router (Panoptic builds without via-IR, the router needs it). Panoptic's sources use
   OZ v5.0.2 (`lib/openzeppelin-contracts-panoptic`, context remapping); after remapping changes run `forge build --force`.
-- Before finishing: `forge fmt`, `forge test`, `pnpm --filter frontend lint typecheck test`.
+- Before finishing: `forge fmt`, `forge test`, `pnpm check:layout`, `pnpm --filter frontend lint typecheck test`.

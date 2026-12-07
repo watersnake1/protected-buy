@@ -48,7 +48,7 @@ type MarketsState = {
   isLoading: boolean
 }
 
-const LIVE = 5 // ProtectedBuyFactory.Stage.LIVE
+const LIVE = 6 // ProtectedBuyFactory.Stage.LIVE
 const storageKey = `protected-buy:market:${TARGET_CHAIN_ID}`
 
 const MarketsContext = createContext<MarketsState>({ markets: [], select: () => {}, isLoading: false })

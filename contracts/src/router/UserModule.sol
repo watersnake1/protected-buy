@@ -9,6 +9,7 @@ import {TokenId} from "panoptic/types/TokenId.sol";
 import {IPanopticPool} from "../interfaces/IPanoptic.sol";
 import {IWETH} from "../interfaces/IWETH.sol";
 import {BucketLib} from "../libraries/BucketLib.sol";
+import {IProtectedBuyRouter} from "../interfaces/IProtectedBuyRouter.sol";
 import {RouterBase} from "./RouterBase.sol";
 
 /// @title UserModule
@@ -22,6 +23,16 @@ contract UserModule is RouterBase {
     constructor(IPanopticPool panopticPool, IERC20 asset, ISignatureTransfer permit2, IWETH weth, address keeperModule)
         RouterBase(panopticPool, asset, permit2, weth, keeperModule)
     {}
+
+    /// @notice The router functions this module serves.
+    function routedSelectors() external pure returns (bytes4[] memory s) {
+        s = new bytes4[](5);
+        s[0] = IProtectedBuyRouter.topUp.selector;
+        s[1] = IProtectedBuyRouter.unwind.selector;
+        s[2] = IProtectedBuyRouter.claim.selector;
+        s[3] = IProtectedBuyRouter.setRehedgeMode.selector;
+        s[4] = IProtectedBuyRouter.liquidateUser.selector;
+    }
 
     /// @notice Add `amount` of the asset to a position's reserve: sent as ETH when the asset is WETH, else approved.
     function topUp(uint256 positionId, uint256 amount) external payable onlyDelegated nonReentrant {

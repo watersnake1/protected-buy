@@ -12,6 +12,8 @@
     "test": "pnpm test:contracts && pnpm --filter frontend test",
     "test:contracts": "cd contracts && forge test",
     "test:fork": "cd contracts && forge test --match-path 'test/fork/**' -vv",
+    "check:layout": "node scripts/check-storage-layout.mjs",
+    "layout:snapshot": "node scripts/check-storage-layout.mjs --write",
     "fmt": "cd contracts && forge fmt && cd .. && pnpm --filter frontend fmt",
     "fmt:check": "cd contracts && forge fmt --check",
     "codegen": "pnpm --filter frontend codegen",

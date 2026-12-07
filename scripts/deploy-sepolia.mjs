@@ -1,7 +1,9 @@
-// Sepolia deployment: Panoptic V2 core + USDC/WETH market, then the router behind a timelock, then (optionally) seed
-// seller liquidity. See contracts/script/sepolia/*.s.sol for what each step does and its env variables.
+// Sepolia deployment: Panoptic V2 core + USDC/WETH market, then the router (a TransparentUpgradeableProxy whose
+// parameters and ProxyAdmin are owned by two timelocks), then (optionally) seed seller liquidity. See contracts/script/sepolia/*.s.sol for what each step does and its env variables.
 //
 //   node scripts/deploy-sepolia.mjs [--dry-run] [--resume] [--steps panoptic,router,seed]
+//   node scripts/deploy-sepolia.mjs [--dry-run] --steps upgrade            deploy a new release and schedule it
+//   node scripts/deploy-sepolia.mjs [--dry-run] --steps upgrade-execute    upgrade the proxy once the delay has passed
 //
 //   --resume:  continue an interrupted broadcast of the first step listed (same nonces and addresses) instead of
 //              starting it over; later steps run normally. Interrupted steps are also resumed automatically (3 tries).
@@ -11,7 +13,10 @@
 //              prompted for, or read from DEPLOYER_PASSWORD_FILE (keep that file outside the repo, mode 600, and delete
 //              it afterwards).
 //   --dry-run: runs against a local anvil fork of Sepolia (`pnpm anvil:fork:sepolia`, ANVIL_SEPOLIA_RPC_URL, default
-//              http://127.0.0.1:8546) from anvil's first unlocked account; writes deployments/*.fork.json instead
+//              http://127.0.0.1:8546) from anvil's first unlocked account; writes deployments/*.fork.json instead.
+//              `upgrade-execute` skips the fork's clock ahead to the end of the timelock delay.
+//   upgrade:   needs the deployer to be a proposer and executor of the upgrade timelock (the default, MULTISIG unset).
+//              Run `pnpm check:layout` first.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -27,12 +32,14 @@ const steps = args.includes('--steps') && stepsArg ? stepsArg.split(',') : ['pan
 const suffix = dryRun ? '.fork.json' : '.json'
 const panopticFile = `deployments/sepolia-panoptic${suffix}`
 const routerFile = `deployments/sepolia-router${suffix}`
+const upgradeFile = `deployments/sepolia-upgrade${suffix}`
 
 let rpcUrl = 'sepolia'
 let sender = []
+let rpc
 if (dryRun) {
   rpcUrl = process.env.ANVIL_SEPOLIA_RPC_URL ?? 'http://127.0.0.1:8546'
-  const rpc = async (method, params = []) => {
+  rpc = async (method, params = []) => {
     const res = await fetch(rpcUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -145,6 +152,10 @@ async function runForge(script, env) {
 }
 
 const recorded = (file, key) => JSON.parse(readFileSync(join(contracts, file), 'utf8'))[key]
+const cast = (...a) => execFileSync('cast', [...a, '--rpc-url', rpcUrl], { cwd: contracts, encoding: 'utf8' }).trim()
+/** When the recorded upgrade becomes executable, from the timelock itself (forge's simulated timestamps lag a little). */
+const upgradeReadyAt = () =>
+  Number(cast('call', recorded(upgradeFile, 'upgrader'), 'getTimestamp(bytes32)(uint256)', recorded(upgradeFile, 'operationId')).split(' ')[0])
 
 if (steps.includes('panoptic')) {
   await run('script/sepolia/DeployPanopticSepolia.s.sol', { DEPLOYMENTS_FILE: panopticFile })
@@ -153,12 +164,38 @@ if (steps.includes('panoptic')) {
 if (steps.includes('router')) {
   assertDeployed('PanopticPool', recorded(panopticFile, 'panopticPool'))
   await run('script/sepolia/DeployRouterSepolia.s.sol', { PANOPTIC_DEPLOYMENTS_FILE: panopticFile, DEPLOYMENTS_FILE: routerFile })
-  assertDeployed('ProtectedBuyRouter', recorded(routerFile, 'router'))
+  assertDeployed('ProtectedBuyRouter (proxy)', recorded(routerFile, 'router'))
+  assertDeployed('ProxyAdmin', recorded(routerFile, 'proxyAdmin'))
+  assertDeployed('upgrade TimelockController', recorded(routerFile, 'upgradeTimelock'))
 }
 if (steps.includes('seed')) {
   const router = recorded(routerFile, 'router')
   assertDeployed('ProtectedBuyRouter', router)
   await run('script/sepolia/SeedSepolia.s.sol', { ROUTER: router })
+}
+if (steps.includes('upgrade')) {
+  const router = recorded(routerFile, 'router')
+  assertDeployed('ProtectedBuyRouter', router)
+  await run('script/UpgradeRouter.s.sol', { ROUTER: router, SCHEDULE: 'true', UPGRADE_FILE: upgradeFile })
+  assertDeployed('implementation (new)', recorded(upgradeFile, 'implementation'))
+  const readyAt = upgradeReadyAt()
+  console.log(`\nScheduled. Executable from ${new Date(readyAt * 1000).toISOString()}: --steps upgrade-execute`)
+}
+if (steps.includes('upgrade-execute')) {
+  const readyAt = upgradeReadyAt()
+  // TimelockController: 0 = unknown operation, 1 = already executed (ExecuteUpgrade then only checks and records)
+  if (readyAt === 0) throw new Error('No pending upgrade in the timelock: run --steps upgrade first')
+  const now = Number(cast('block', 'latest', '-f', 'timestamp'))
+  if (now < readyAt && dryRun) {
+    // the fork's clock does not run ahead by itself: jump to the end of the delay
+    await rpc('evm_setNextBlockTimestamp', [readyAt + 1])
+    await rpc('evm_mine')
+    console.log(`fork clock moved ahead ${readyAt + 1 - now}s to the end of the timelock delay`)
+  } else if (now < readyAt) {
+    console.error(`The timelock delay has not passed: executable from ${new Date(readyAt * 1000).toISOString()}`)
+    process.exit(1)
+  }
+  await run('script/ExecuteUpgrade.s.sol', { UPGRADE_FILE: upgradeFile, DEPLOYMENTS_FILE: routerFile })
 }
 console.log(`\nDone. Addresses: contracts/${panopticFile}, contracts/${routerFile}`)
 for (const script of failedVerification) {

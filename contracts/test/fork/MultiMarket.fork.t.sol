@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
 import {IUniswapV3Pool} from "univ3-core/interfaces/IUniswapV3Pool.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
@@ -44,6 +45,7 @@ contract MultiMarketForkTest is Test {
 
     address internal timelock = makeAddr("mm-timelock");
     address internal guardian = makeAddr("mm-guardian");
+    address internal upgrader = makeAddr("mm-upgrader");
     address internal seller = makeAddr("mm-seller");
     address internal alice = makeAddr("mm-alice");
     address internal anyone = makeAddr("mm-anyone");
@@ -58,7 +60,7 @@ contract MultiMarketForkTest is Test {
         uint256 blockNumber = vm.envOr("FORK_BLOCK", uint256(0));
         if (blockNumber == 0) vm.createSelectFork(rpc);
         else vm.createSelectFork(rpc, blockNumber);
-        address[5] memory actors = [timelock, guardian, seller, alice, anyone];
+        address[6] memory actors = [timelock, guardian, upgrader, seller, alice, anyone];
         for (uint256 i; i < actors.length; i++) {
             vm.etch(actors[i], "");
         }
@@ -83,7 +85,7 @@ contract MultiMarketForkTest is Test {
         returns (Market memory m)
     {
         DeployLib.Deployment memory d = DeployLib.addMarket(
-            factory, IPanopticPool(pp), IERC20(asset), DeployLib.config(timelock, guardian, params, maxBounty)
+            factory, IPanopticPool(pp), IERC20(asset), DeployLib.config(timelock, guardian, upgrader, params, maxBounty)
         );
         m.router = IProtectedBuyRouter(address(d.router));
         m.pp = IPanopticPool(pp);
@@ -125,11 +127,26 @@ contract MultiMarketForkTest is Test {
         assertEq(btc.router.params().gridSpacing, 240);
         assertEq(btc.router.params().keeperBounty, 3000);
         assertEq(ProtectedBuyRouter(payable(address(eth.router))).MAX_BOUNTY(), 0.05 ether);
+
+        // each router is its own proxy, upgradable by the configured upgrader, running the approved code
+        Market[3] memory all = [eth, btc, btcEth];
+        for (uint256 i; i < 3; i++) {
+            address router = address(all[i].router);
+            ProtectedBuyFactory.Market memory m = factory.getMarket(all[i].key);
+            assertEq(ProxyAdmin(DeployLib.adminOf(router)).owner(), upgrader);
+            assertEq(DeployLib.implementationOf(router), m.implementation);
+            ProtectedBuyRouter impl = ProtectedBuyRouter(payable(m.implementation));
+            assertEq(impl.KEEPER_MODULE(), m.keeperModule);
+            assertEq(impl.BUY_MODULE(), m.buyModule);
+            assertEq(impl.USER_MODULE(), m.userModule);
+            assertEq(impl.VIEW_MODULE(), m.viewModule);
+            assertEq(address(impl.ASSET()), address(all[i].asset));
+        }
     }
 
     function test_fork_factory_rules() public {
         ProtectedBuyFactory.Config memory c =
-            DeployLib.config(timelock, guardian, DeployLib.defaultParams(), DeployLib.WETH_MAX_BOUNTY);
+            DeployLib.config(timelock, guardian, upgrader, DeployLib.defaultParams(), DeployLib.WETH_MAX_BOUNTY);
 
         // only the owner creates markets, once per (market, asset)
         vm.prank(anyone);
@@ -174,7 +191,7 @@ contract MultiMarketForkTest is Test {
         factory.deployNext(eth.key, type(ProtectedBuyRouter).creationCode);
 
         assertEq(factory.marketCount(), 4);
-        assertEq(uint8(factory.getMarket(key).stage), uint8(ProtectedBuyFactory.Stage.USER));
+        assertEq(uint8(factory.getMarket(key).stage), uint8(ProtectedBuyFactory.Stage.BUY));
     }
 
     // ------------------------------------------------------------------ WBTC/USDC: ERC-20 asset, asset = token0

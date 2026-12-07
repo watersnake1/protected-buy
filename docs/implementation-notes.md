@@ -56,7 +56,8 @@ Other facts that shaped the design:
 | Per-token premium/payout accumulators, uint | Signed accumulators of **CollateralTracker shares** per 1e18 notional, crystallized into each position on every touch | Lending yield flows through share prices; costs can be negative payouts |
 | Equity in ETH, oracle price | Same, at Panoptic's TWAP (`getTWAP`) | |
 | `liquidateUser` returns ETH | Returns **WETH** (and USDC) | A holder's `receive` can never block liquidation |
-| One contract | Router + `UserModule` + `KeeperModule` + `ViewModule` (delegatecall, shared `RouterBase` storage) | EIP-170: one contract was 42 KB |
+| One contract | Router + `BuyModule` + `UserModule` + `KeeperModule` + `ViewModule` (delegatecall, shared `RouterBase` storage) | EIP-170: one contract was 42 KB |
+| Core logic is not upgradeable | The router is an OpenZeppelin **`TransparentUpgradeableProxy`**; its `ProxyAdmin` is owned by a separate **7-day timelock**, which can also freeze it for good (renounce ownership) | A bug in a module would otherwise mean closing every position and redeploying: the router's address owns the Panoptic account, positions and collateral, which cannot move. See §5 *Upgrades* |
 | `claim` = pending payouts | `claim` pays realized payouts (net of costs), only while the position stays above maintenance | |
 | One router, ETH/USDC | One router per Panoptic market, deployed by `ProtectedBuyFactory`; ETH/USDC are generalized to asset/quote | §6 |
 | `topUp(id)` payable | `topUp(id, amount)`: ETH when the asset is WETH, else an approved ERC-20 | Non-ETH assets |
@@ -87,8 +88,9 @@ All value the router holds in Panoptic is CollateralTracker shares in two tokens
 | Contract | Role |
 |---|---|
 | `ProtectedBuyFactory` | Creates one router per market in stages (§6) and lists the markets |
-| `ProtectedBuyRouter` | Entry point: `protectedBuy`, admin, ERC-6909 receipts. Forwards everything else via `fallback`. |
-| `router/RouterBase` | Storage layout, immutables and all shared internal logic. **Add state only here.** |
+| `ProtectedBuyRouter` | The implementation behind an OpenZeppelin `TransparentUpgradeableProxy` (the proxy is "the router"). Serves `initialize`, admin and ERC-6909 receipts itself and forwards every other function via `fallback` to one of its four modules, fixed at construction (`moduleOf`). |
+| `router/RouterBase` | Storage layout, immutables and all shared internal logic. **Add state only here, and only at the end** (see *Upgrades*). |
+| `router/BuyModule` | `protectedBuy` |
 | `router/UserModule` | `unwind`, `claim`, `topUp`, `setRehedgeMode`, `liquidateUser` |
 | `router/KeeperModule` | `reconcile` (and the internal reconcile hook), `rehedge`, `consolidate`, `checkpoint`, `pokeOracle` |
 | `router/ViewModule` | Read-only views |
@@ -96,9 +98,37 @@ All value the router holds in Panoptic is CollateralTracker shares in two tokens
 | `libraries/BucketLib`, `AccountingLib` | Strike grid, tokenIds, conversions; signed accumulator math |
 | `interfaces/IPanoptic` | Minimal ABI-compatible Panoptic interfaces (Panoptic's own contracts do not compile under via-IR) |
 
-The router, user module and keeper module each sit within about 1.2–1.3 KB of the 24 KB limit at `optimizer_runs = 200`. New logic will need another module or a trim.
+The user and keeper modules each sit within about 0.8–1 KB of the 24 KB limit at `optimizer_runs = 200`; the router implementation (8.2 KB), buy module (20.0 KB), view module (9.6 KB) and factory (12.4 KB) have room. New logic will need another module or a trim.
 
-Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), and every parameter has hard-coded bounds. `guardian` can pause new entries only; unwind, claim and topUp are never paused.
+Governance: `owner` is a 48-hour `TimelockController` (`script/Deploy.s.sol`), and every parameter has hard-coded bounds. `guardian` can pause new entries only; unwind, claim and topUp are never paused. A second, 7-day `TimelockController` owns the proxy's `ProxyAdmin` and so can upgrade the router (below).
+
+### Upgrades
+
+The spec makes core logic non-upgradeable. The implementation makes the router upgradeable with OpenZeppelin's standard `TransparentUpgradeableProxy` (v5.7), because the router's address cannot change: it owns the Panoptic account, every position and all collateral shares, and Panoptic positions cannot be moved to another account. No upgrade logic is custom.
+
+- **Proxy.** The proxy holds all state. Its constructor deploys a `ProxyAdmin`, owned by the 7-day upgrade timelock, and is the only caller allowed to upgrade (`ProxyAdmin.upgradeAndCall`). Any other caller of `upgradeToAndCall` reaches the router, which answers `UnknownFunction`.
+- **Implementation and modules.** The code does not fit in one contract under EIP-170, so the implementation still forwards most functions to four modules by delegatecall (same storage). The module addresses are immutables of each implementation, and the selector → module mapping (`moduleOf`) is compiled in. An upgrade deploys new modules and a new implementation (a *release*), then points the proxy at it.
+  - The implementation's constructor checks each module: it must have code, report the router's Panoptic pool, asset, WETH, Permit2 and keeper module (a module's immutables are compiled in, so one built for another market would run on the wrong addresses), and every function it claims (`routedSelectors()`) must be routed to it. A wrong release cannot be deployed.
+  - The implementation calls `_disableInitializers()`, and its fallback refuses to run anywhere but behind the proxy. Modules refuse direct calls (`onlyDelegated`).
+  - The keeper module's internal reconcile hook is called by address, not routed, so it is not reachable from outside.
+- **State changes in an upgrade** go in a `reinitializer(n)` function on the new implementation, called through `upgradeAndCall`'s data. If it reverts, the upgrade reverts.
+- **Freezing**: `ProxyAdmin.renounceOwnership()`, through the timelock. Handing over: `transferOwnership`.
+- **Trust.** The upgrader can install any code, including code that moves the router's collateral. Holders are protected by the delay: the upgrade timelock's 7 days are longer than the 48 hours on parameter changes, and unwind is never paused. So anyone who disagrees with a scheduled upgrade can leave before it executes (tested in `Upgrade.fork.t.sol`). The hard-coded parameter bounds hold only until an upgrade changes them.
+- **Storage layout.** Sequential slots declared in `RouterBase` (not ERC-7201 namespaces; OpenZeppelin's `Initializable` uses its own namespaced slot). Every new implementation takes over the proxy's storage, so the layout is append-only:
+  - Never reorder, retype or remove a variable.
+  - Never add fields to `Bucket` or `Params`, which sit in an array or directly in slots.
+  - Fields may be appended to `Leg` and `Position`, which are mapping values.
+  - Never set state in a constructor or a variable declaration (it would land on the implementation): use `initialize`, or a `reinitializer` in an upgrade.
+
+  `pnpm check:layout` (also in CI) checks that every module's layout equals the implementation's and that it extends `contracts/storage-layout.json`. Update the snapshot with `pnpm layout:snapshot` only after appending. OpenZeppelin's Upgrades plugin is not used: it needs `ffi`, and it rejects by default the module delegatecalls and immutables this design relies on.
+- **Cost.**
+  - Per call: the proxy's implementation lookup and two delegatecalls, about 7k gas (≈0.6% of a 1.2M-gas buy).
+  - Per upgrade: modules carry their market's addresses as immutables, so each router needs its own new release, about 15–18M gas.
+- **ETH.** WETH9's `withdraw` sends ETH with a 2,300-gas stipend. Through the proxy that still fits, because the implementation's address and slot are already warm in the transaction that unwraps (covered by every test that pays out ETH).
+- **Procedure** (README *Upgrading the router*):
+  1. `script/UpgradeRouter.s.sol` (env `ROUTER`, `SALT`) deploys the release. It records the proposal in `deployments/<chain>-upgrade.json`, including the Safe's `scheduleCalldata` and `executeCalldata` (a call from the timelock to the `ProxyAdmin`).
+  2. The multisig schedules the proposal, then executes it after 7 days.
+  3. `script/ExecuteUpgrade.s.sol` checks that the proxy runs the new release and records it. It can also execute the proposal itself when the broadcaster is an executor (Sepolia: `pnpm deploy:sepolia --steps upgrade` then `upgrade-execute`).
 
 ## 6. Markets: asset/quote and the factory
 
@@ -112,23 +142,29 @@ The router was written for ETH/USDC; it now serves any Panoptic V2 market on a U
 - The bounty cap is per market (`MAX_BOUNTY`, an immutable in asset units: 0.05 ETH and 0.001 WBTC are not the same amount). Grid and width are per market too, since the tick spacing differs (60 on 0.3% pools): `gridSpacing` must be a multiple of it.
 - Everything else (strike grid, accounting, reconcile, rehedge) was already in ticks and CollateralTracker shares and needed no change. Decimals never enter the on-chain math.
 
-**The factory.** A router is four contracts of about 23 KB each. The factory cannot contain their bytecode (EIP-170), and all four in one transaction would pass the per-transaction gas cap (EIP-7825). So `ProtectedBuyFactory` builds a market in stages:
-1. `createMarket(panopticPool, asset, config)` (factory owner): checks that the asset is one of the market's tokens and that the market is on a v3 pool (its pool key is `abi.encode(pool)`; v4 markets are refused), deploys the market's swap adapter and stores the router configuration (owner, guardian, parameters, bounty cap).
-2. `deployNext(key, creationCode)` four times (anyone): keeper module, user module, view module, router. The factory accepts the code only if its keccak256 matches the hash approved at the factory's construction for that stage, and appends the constructor arguments itself. Whoever sends it, the result is the reviewed code wired to that market.
+**The factory.** A router is a proxy in front of five contracts (implementation and four modules) of up to about 23 KB each. The factory cannot contain their bytecode (EIP-170), and all four in one transaction would pass the per-transaction gas cap (EIP-7825). So `ProtectedBuyFactory` builds a market in stages:
+1. `createMarket(panopticPool, asset, config)` (factory owner): checks that the asset is one of the market's tokens and that the market is on a v3 pool (its pool key is `abi.encode(pool)`; v4 markets are refused), deploys the market's swap adapter and stores the router configuration (owner, guardian, upgrader, parameters, bounty cap).
+2. `deployNext(key, creationCode)` five times (anyone): keeper, buy, user and view modules, then the router implementation and its proxy. The factory accepts the code only if its keccak256 matches the hash approved at the factory's construction for that stage, and appends the constructor arguments itself. Whoever sends it, the result is the reviewed code wired to that market.
 
 `getMarkets()` lists every market with its stage; the frontend shows the live ones. One market per (Panoptic pool, asset): a second router on the same pool protecting the other token is allowed. The factory owner chooses markets and parameters; each router belongs to the owner in its configuration (the timelock).
 
 **Which markets exist (mainnet, December 2026, from both factories' `PoolDeployed` events).** 17 v3 markets and 10 v4 markets. Only the USDC/WETH 5 bps market holds real collateral (about $969k and 146 WETH). The rest hold between nothing and about $2.8k: WBTC/USDC, WBTC/WETH, cbBTC, LINK, AAVE, UNI, PAXG, XAUt, PENDLE, EIGEN, ENA, NEAR, LIT, DRV and others. A router on them works (tested on WBTC/USDC and WBTC/WETH with a seller provided by the test) but cannot open protection until someone sells puts there.
 
+**Factory and upgrades.** Each market's router is its own `TransparentUpgradeableProxy` (§5 *Upgrades*). The factory builds it in six transactions instead of five: keeper, buy, user and view modules, then the implementation, whose stage also deploys and initializes the proxy (OpenZeppelin's code, part of the factory) with its `ProxyAdmin` owned by `config.upgrader`. The approved code hashes cover the code a market starts with; upgrades go through each market's `ProxyAdmin`, not the factory. A factory keeps deploying its original code for new markets: after an upgrade, deploy new markets from a new factory or upgrade them like the others.
+
 **Not supported yet: Uniswap v4 markets.** They need a v4 swap adapter, Panoptic's v4 position manager (different pool key), and collateral in native ETH (`asset()` is `address(0)`).
 
 ## 7. Deployments
 
-- **Mainnet** (`script/Deploy.s.sol`): the factory and the USDC/WETH market's router, owned by a 48-hour `TimelockController`; the deployer hands the factory to the timelock after the first market. Simulated against a mainnet fork; not broadcast yet.
+- **Mainnet** (`script/Deploy.s.sol`): the factory and the USDC/WETH market's router (a `TransparentUpgradeableProxy`), owned by a 48-hour `TimelockController`, with a 7-day `TimelockController` owning the `ProxyAdmin`; the deployer hands the factory to the 48-hour timelock after the first market. Simulated against a mainnet fork; not broadcast yet.
+  - It refuses a `MULTISIG` without code, unless `ALLOW_EOA_MULTISIG=true`.
+  - After deploying it checks roles, delays, the factory's owner, the proxy's admin and implementation, and the modules.
+  - It records `deployments/mainnet.json`.
+- **Records.** Deploy scripts write `deployments/<name>.json` only on a real broadcast. Simulations and anvil runs write `<name>.fork.json` (git-ignored), so a dry run can no longer overwrite a real record, as one did to `sepolia-panoptic.json`. An explicit `DEPLOYMENTS_FILE` still wins.
 - **Sepolia** (`script/sepolia/`, `pnpm deploy:sepolia`): Panoptic has no usable v3 market on Sepolia, only Uniswap v4 test markets (native-ETH ones with prices pinned at the max tick, and two near-empty WETH ones). So the Sepolia deployment:
   - deploys Panoptic V2 core for v3 pools, with mainnet's live risk parameters;
   - creates a market on Sepolia's v3 USDC/WETH 5 bps pool;
-  - deploys the factory and, through it, the router behind a 1-hour timelock (the factory stays with the deployer unless `FACTORY_OWNER` is set, so test markets need no timelock round);
+  - deploys the factory and, through it, the router behind a 1-hour timelock, with a 2-hour upgrade timelock owning its `ProxyAdmin` (the factory stays with the deployer unless `FACTORY_OWNER` is set, so test markets need no timelock round);
   - can seed put sellers on the router's grid.
 
   Rehearsed end to end on a Sepolia fork, including a protected buy, a partial unwind and a sell-and-close.
@@ -145,7 +181,9 @@ The router was written for ETH/USDC; it now serves any Panoptic V2 market on a U
 4. **Seller liquidity on the grid.** Buyers can only use chunks someone sold. The frontend should show which grid strikes have seller liquidity; the router could also publish its grid for sellers.
 5. **Insurance fund rebalancing.** After physical exercises the fund can hold a negative balance in one token against a positive one in the other. A keeper or owner swap to rebalance is not implemented.
 6. **Safe mode:** burns of in-the-money legs settle physically and revert for lack of WETH. RETURN_RESERVE unwinds, liquidations and rehedges of such legs wait until Panoptic leaves safe mode; SELL_AND_CLOSE works throughout.
-7. **External audit**, and a review of the module and delegatecall pattern in particular.
+7. **External audit**, including the implementation's fixed module forwarding, the factory's staged deployment and the storage-layout rules for upgrades (the proxy itself is OpenZeppelin's).
 8. **Seller liquidity on other markets.** Every Panoptic market except USDC/WETH is nearly empty (§6). The router works on them, but protection needs sellers.
 9. **Uniswap v4 markets** (§6).
-10. **The Sepolia deployment predates the factory.** Redeploy with `pnpm deploy:sepolia` to use this version there.
+10. **The Sepolia deployment predates the factory and the proxy.** Redeploy with `pnpm deploy:sepolia` to use this version there.
+11. **Pending-upgrade notice.** The frontend could read each router's upgrade timelock and warn holders that new code takes effect on a given date.
+12. **Fork-test flakes at some prices.** At some mainnet blocks `test_fork_buy_secondBuyersUseSlots_thenConsolidate` (and the upgrade test built the same way) reverts `InsufficientCoverage`, and at block 26560318 the WBTC/USDC tests revert `StaleOracle` (the same on master). Pin `FORK_BLOCK` for reproducible runs.
