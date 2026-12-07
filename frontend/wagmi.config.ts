@@ -12,7 +12,7 @@ export default defineConfig({
       project: '../contracts',
       forge: { build: false },
       // Only our own contracts; dependency artifacts (Panoptic, v4, OZ, ...) are excluded.
-      include: ['ProtectedBuyRouter.sol/**', 'SwapAdapterV4Direct.sol/**', 'IProtectedBuyRouter.sol/**'],
+      include: ['ProtectedBuyRouter.sol/**', 'ProtectedBuyFactory.sol/**', 'IProtectedBuyRouter.sol/**'],
     }),
     react(),
   ],

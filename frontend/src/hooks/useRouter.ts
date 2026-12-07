@@ -1,14 +1,16 @@
 import { useReadContracts } from 'wagmi'
-import { ROUTER, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
+import { routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
+import { useMarketConfig } from '../config/market'
 
-/** Router parameters (grid, width, reserve bounds, fees) and pause state. */
+/** The selected router's parameters (grid, width, reserve bounds, fees) and pause state. */
 export function useRouterState() {
+  const { router } = useMarketConfig()
   const { data, isLoading } = useReadContracts({
     contracts: [
-      { address: ROUTER, abi: routerAbi, functionName: 'params', chainId: TARGET_CHAIN_ID },
-      { address: ROUTER, abi: routerAbi, functionName: 'entriesPaused', chainId: TARGET_CHAIN_ID },
+      { address: router, abi: routerAbi, functionName: 'params', chainId: TARGET_CHAIN_ID },
+      { address: router, abi: routerAbi, functionName: 'entriesPaused', chainId: TARGET_CHAIN_ID },
     ],
-    query: { enabled: !!ROUTER, refetchInterval: 30_000 },
+    query: { refetchInterval: 30_000 },
   })
   return { params: data?.[0]?.result, paused: data?.[1]?.result, isLoading }
 }

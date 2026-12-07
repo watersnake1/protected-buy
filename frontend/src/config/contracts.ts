@@ -1,5 +1,5 @@
 import { parseAbi, type Address } from 'viem'
-import { iProtectedBuyRouterAbi } from '../generated/contracts'
+import { iProtectedBuyRouterAbi, protectedBuyFactoryAbi } from '../generated/contracts'
 import { SUPPORTED_CHAINS, type SupportedChainId } from './addresses'
 
 /**
@@ -13,11 +13,11 @@ if (!(configuredChainId in SUPPORTED_CHAINS)) {
 export const TARGET_CHAIN_ID = configuredChainId as SupportedChainId
 export const TARGET_CHAIN = SUPPORTED_CHAINS[TARGET_CHAIN_ID]
 
+/** Factory listing the markets (one router each). */
+export const FACTORY = (import.meta.env.VITE_FACTORY_ADDRESS || undefined) as Address | undefined
+/** A single router to use when there is no factory (a deployment from before the factory). */
 export const ROUTER = (import.meta.env.VITE_ROUTER_ADDRESS || undefined) as Address | undefined
 
-/** Uniswap v3 USDC/WETH 5 bps: USDC is token0, so a LOWER ETH price is a HIGHER tick. */
-export const POOL_FEE = 500
-export const TICK_SPACING = 10
 export const MAX_TICK = 887_272
 export const MAX_SPREAD_LIMIT = 8_388_607
 
@@ -37,8 +37,12 @@ export const routerAbi = [
   ]),
 ] as const
 
+export const factoryAbi = protectedBuyFactoryAbi
+
 export const v3PoolAbi = parseAbi([
   'function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)',
+  'function fee() view returns (uint24)',
+  'function tickSpacing() view returns (int24)',
 ])
 
 /** QuoterV2 functions are nonpayable but are meant to be called with eth_call; typed as view here. */
@@ -52,6 +56,7 @@ export const panopticPoolAbi = parseAbi([
   'function getTWAP() view returns (int24)',
   'function getCurrentTick() view returns (int24)',
   'function isSafeMode() view returns (uint8)',
+  'function poolKey() view returns (bytes)',
 ])
 
 export const sfpmAbi = parseAbi([

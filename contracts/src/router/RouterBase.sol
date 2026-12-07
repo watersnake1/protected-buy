@@ -25,8 +25,11 @@ import {AccountingLib} from "../libraries/AccountingLib.sol";
 /// @title RouterBase
 /// @notice Storage, immutables and shared logic of the Protected Buy Router. The router and its modules all inherit
 ///         this contract; the modules run through `delegatecall` on the router's storage.
-/// @dev Accounting model (see docs/implementation-notes.md):
-///      - Every amount the router holds in Panoptic is a CollateralTracker share balance, in two tokens (USDC, WETH).
+/// @dev One router serves one Panoptic market. The asset is the token bought and protected (WETH on the USDC/WETH
+///      market); the quote is the market's other token, paid in and paid out by the puts. When either is WETH the
+///      router takes and pays native ETH for it.
+///      Accounting model (see docs/implementation-notes.md):
+///      - Every amount the router holds in Panoptic is a CollateralTracker share balance, in two tokens (quote, asset).
 ///      - Premium is charged to users as it accrues: `checkpoint` reads the SFPM long-premium accumulators of each leg
 ///        and adds the owed amount (plus Panoptic's premium commission) to the bucket's premium accumulator. When
 ///        Panoptic actually takes the premium (router burn/settle, or a third-party settlement) users are unaffected.
@@ -51,8 +54,8 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
 
     // ------------------------------------------------------------------ constants
 
-    uint256 internal constant U = 0; // USDC index
-    uint256 internal constant E = 1; // WETH index
+    uint256 internal constant Q = 0; // quote index
+    uint256 internal constant A = 1; // asset index
     uint256 internal constant BPS = 10_000;
     uint256 internal constant LEGS = 4; // legs per bucket
     uint256 internal constant MAX_LIVE_BUCKETS = 6;
@@ -66,22 +69,22 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     uint16 internal constant HARD_MAX_RESERVE_BPS = 2000;
     uint16 internal constant MIN_FLOOR_BPS = 7500;
     uint16 internal constant MAX_FLOOR_BPS = 10_000;
-    uint96 internal constant MAX_BOUNTY = 0.05 ether;
 
     // ------------------------------------------------------------------ immutables
 
     IPanopticPool public immutable PANOPTIC_POOL;
-    ICollateralTracker public immutable CT_USDC;
-    ICollateralTracker public immutable CT_WETH;
+    ICollateralTracker public immutable CT_QUOTE;
+    ICollateralTracker public immutable CT_ASSET;
     ISFPM internal immutable SFPM;
-    IERC20 public immutable USDC;
-    IWETH public immutable WETH;
+    IERC20 public immutable ASSET;
+    IERC20 public immutable QUOTE;
+    IWETH public immutable WETH; // native-ETH wrapper: ETH is taken and paid for whichever side is WETH
     ISignatureTransfer public immutable PERMIT2;
-    bool public immutable ETH_IS_TOKEN0;
+    bool public immutable ASSET_IS_TOKEN0;
     int24 public immutable TICK_SPACING;
     uint64 internal immutable POOL_ID;
     uint8 internal immutable VEGOID;
-    uint256 internal immutable USDC_TOKEN_TYPE;
+    uint256 internal immutable QUOTE_TOKEN_TYPE;
     address internal immutable SELF; // this deployment; modules refuse direct calls
     address public immutable KEEPER_MODULE; // reconcile logic, reached by delegatecall from the other modules
 
@@ -103,7 +106,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         uint128[3] groupNotional; // by RehedgeMode
         int256[2] accPremium; // shares owed per 1e18 notional (positive = owed by holders)
         int256[2] accPayout; // shares credited per 1e18 notional (signed)
-        int256[4] trailingSnap; // entry snapshots for migrants: premium U/E, payout U/E
+        int256[4] trailingSnap; // entry snapshots for migrants: premium Q/A, payout Q/A
         int256[4] fixedSnap;
     }
 
@@ -112,8 +115,8 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         uint8 index;
         uint128 acc0; // last SFPM long-premium accumulators (pool token order)
         uint128 acc1;
-        uint128 pendingU; // premium Panoptic considers owed but unsettled, at the last checkpoint
-        uint128 pendingE;
+        uint128 pendingQ; // premium Panoptic considers owed but unsettled, at the last checkpoint
+        uint128 pendingA;
     }
 
     struct Position {
@@ -146,31 +149,40 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     mapping(uint256 positionId => address) public ownerOf;
     uint256 public nextPositionId; // set to 1 by `initialize`
 
-    int256[2] public insurance; // signed share balances [USDC, WETH]
+    int256[2] public insurance; // signed share balances [quote, asset]
     uint256[2] internal _lastShares; // share balances at the end of the last router action
 
     // ------------------------------------------------------------------ construction
 
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth, address keeperModule) {
+    /// @param asset One of the market's two tokens: the token users buy and protect. The other is the quote.
+    constructor(
+        IPanopticPool panopticPool,
+        IERC20 asset,
+        ISignatureTransfer permit2,
+        IWETH weth,
+        address keeperModule
+    ) {
         PANOPTIC_POOL = panopticPool;
         ICollateralTracker ct0 = panopticPool.collateralToken0();
         ICollateralTracker ct1 = panopticPool.collateralToken1();
-        if (ct0.asset() == address(weth)) {
-            ETH_IS_TOKEN0 = true;
-            (CT_WETH, CT_USDC) = (ct0, ct1);
-        } else if (ct1.asset() == address(weth)) {
-            (CT_USDC, CT_WETH) = (ct0, ct1);
+        if (address(asset) == address(0)) revert InvalidParams(); // native-currency (v4) markets are not supported
+        if (ct0.asset() == address(asset)) {
+            ASSET_IS_TOKEN0 = true;
+            (CT_ASSET, CT_QUOTE) = (ct0, ct1);
+        } else if (ct1.asset() == address(asset)) {
+            (CT_QUOTE, CT_ASSET) = (ct0, ct1);
         } else {
             revert InvalidParams();
         }
-        USDC = IERC20(CT_USDC.asset());
+        ASSET = asset;
+        QUOTE = IERC20(CT_QUOTE.asset());
         WETH = weth;
         PERMIT2 = permit2;
         SFPM = panopticPool.SFPM();
         TICK_SPACING = panopticPool.tickSpacing();
         POOL_ID = panopticPool.poolId();
         VEGOID = uint8(POOL_ID >> 40);
-        USDC_TOKEN_TYPE = ETH_IS_TOKEN0 ? 1 : 0;
+        QUOTE_TOKEN_TYPE = ASSET_IS_TOKEN0 ? 1 : 0;
         SELF = address(this);
         KEEPER_MODULE = keeperModule;
     }
@@ -196,17 +208,35 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         if (ownerOf[positionId] != msg.sender) revert NotPositionOwner();
     }
 
-    function _pullUsdc(BuyParams calldata p) internal {
-        if (p.permit.length == 0) {
-            USDC.safeTransferFrom(msg.sender, address(this), p.usdcIn);
-            return;
+    /// @dev Take `amount` of `token` from the caller: native ETH when `token` is WETH and ETH came with the call,
+    ///      otherwise an ERC-20 transfer (needs an approval).
+    function _pull(IERC20 token, uint256 amount) internal {
+        if (msg.value == 0) {
+            token.safeTransferFrom(msg.sender, address(this), amount);
+        } else {
+            if (address(token) != address(WETH) || msg.value != amount) revert InvalidAmount();
+            WETH.deposit{value: amount}();
         }
+    }
+
+    /// @dev Pay `amount` of `token` to `to`, unwrapping WETH to native ETH.
+    function _send(IERC20 token, address to, uint256 amount) internal {
+        if (amount == 0) return;
+        if (address(token) != address(WETH)) return token.safeTransfer(to, amount);
+        WETH.withdraw(amount);
+        (bool ok,) = to.call{value: amount}("");
+        if (!ok) revert EthTransferFailed();
+    }
+
+    function _pullQuote(BuyParams calldata p) internal {
+        if (p.permit.length == 0) return _pull(QUOTE, p.quoteIn);
+        if (msg.value != 0) revert InvalidAmount();
         (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =
             abi.decode(p.permit, (ISignatureTransfer.PermitTransferFrom, bytes));
-        if (permit.permitted.token != address(USDC)) revert InvalidParams();
+        if (permit.permitted.token != address(QUOTE)) revert InvalidParams();
         PERMIT2.permitTransferFrom(
             permit,
-            ISignatureTransfer.SignatureTransferDetails({to: address(this), requestedAmount: p.usdcIn}),
+            ISignatureTransfer.SignatureTransferDetails({to: address(this), requestedAmount: p.quoteIn}),
             msg.sender,
             signature
         );
@@ -227,14 +257,14 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     ///      live neighbour one grid step away.
     function _selectBucket(uint16 floorBps, Params memory P) internal returns (uint32 id, uint256 legIndex) {
         int24 tick = PANOPTIC_POOL.getCurrentTick();
-        int24 target = tick + BucketLib.tickOffsetForBps(floorBps, ETH_IS_TOKEN0);
+        int24 target = tick + BucketLib.tickOffsetForBps(floorBps, ASSET_IS_TOKEN0);
         int24 strike = BucketLib.snap(target, P.gridSpacing);
         int24 half = BucketLib.halfRange(P.width, TICK_SPACING);
         if (_positionList.length >= MAX_ACCOUNT_LEGS - RESERVED_LEGS) revert GridFull();
 
         id = liveBucketAt[strike];
         if (id == 0 && liveBucketCount < MAX_LIVE_BUCKETS) {
-            if (!BucketLib.isOutOfTheMoney(strike, half, tick, ETH_IS_TOKEN0)) revert StrikeInRange();
+            if (!BucketLib.isOutOfTheMoney(strike, half, tick, ASSET_IS_TOKEN0)) revert StrikeInRange();
             return (_newBucket(strike, P.width, strike - tick), 0);
         }
         if (id == 0) {
@@ -246,7 +276,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
             if (id == 0) revert GridFull();
         }
         Bucket storage b = _buckets[id];
-        if (!BucketLib.isOutOfTheMoney(b.strike, BucketLib.halfRange(b.width, TICK_SPACING), tick, ETH_IS_TOKEN0)) {
+        if (!BucketLib.isOutOfTheMoney(b.strike, BucketLib.halfRange(b.width, TICK_SPACING), tick, ASSET_IS_TOKEN0)) {
             revert StrikeInRange();
         }
         legIndex = _freeSlot(b);
@@ -271,11 +301,11 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         revert BucketBusy();
     }
 
-    /// @dev Spec §4 step 6: try 100/75/50/25% of `ethOut`, stopping below `minCoverageBps`.
+    /// @dev Spec §4 step 6: try 100/75/50/25% of `assetOut`, stopping below `minCoverageBps`.
     function _openCoverage(
         uint32 bucketId,
         uint256 legIndex,
-        uint256 ethOut,
+        uint256 assetOut,
         uint16 minCoverageBps,
         int24[3] calldata putLimits
     ) internal returns (uint128 notional, uint16 coverageBps, int256[2] memory cost) {
@@ -293,14 +323,14 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         uint16[4] memory rungs = [uint16(10_000), 7500, 5000, 2500];
         for (uint256 r; r < 4; r++) {
             if (rungs[r] < minCoverageBps) break;
-            uint128 size = ((ethOut * rungs[r]) / BPS / ratio).toUint128();
+            uint128 size = ((assetOut * rungs[r]) / BPS / ratio).toUint128();
             if (size == 0) continue;
             sizes[0] = size;
             (uint256 u0, uint256 e0) = _sharesHeld();
             try PANOPTIC_POOL.dispatch(ops, finalList, sizes, limits, false, 0) {
                 (uint256 u1, uint256 e1) = _sharesHeld();
-                cost[U] = u1.toInt256() - u0.toInt256();
-                cost[E] = e1.toInt256() - e0.toInt256();
+                cost[Q] = u1.toInt256() - u0.toInt256();
+                cost[A] = e1.toInt256() - e0.toInt256();
                 b.legSize[legIndex] = size;
                 b.slotMask |= uint8(1 << legIndex);
                 _initLeg(t, bucketId, legIndex);
@@ -311,7 +341,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     }
 
     /// @dev Closes `amount` of a position's protection. Returns the shares released to the holder (signed).
-    function _exit(uint256 positionId, uint128 amount, int24[3] memory limits) internal returns (int256 sU, int256 sE) {
+    function _exit(uint256 positionId, uint128 amount, int24[3] memory limits) internal returns (int256 sQ, int256 sA) {
         _sync(positionId);
         Position storage pos = _positions[positionId];
         uint128 notional = pos.notional;
@@ -340,21 +370,21 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
 
         if (pos.notional == 0) {
             // dust left by rounding goes to the insurance fund
-            insurance[U] += pos.shares[U];
-            insurance[E] += pos.shares[E];
+            insurance[Q] += pos.shares[Q];
+            insurance[A] += pos.shares[A];
             address holder = ownerOf[positionId];
             delete _positions[positionId];
             _burn(holder, positionId, 1);
         }
-        return (rel[U], rel[E]);
+        return (rel[Q], rel[A]);
     }
 
-    /// @dev Remove `amount` of ETH notional from a bucket's legs, starting with leg `preferred` (the position's own
+    /// @dev Remove `amount` of asset notional from a bucket's legs, starting with leg `preferred` (the position's own
     /// slot) and continuing with the others; each touched leg is burned and, if anything is left, re-opened smaller in
     ///      the same dispatch. All legs of a bucket are the same chunk, so the realized value per unit of notional is
     ///      the same whichever leg is used. Every share change is attributed to the caller's position, after adding
     /// back the burned legs' pending premium (already charged to the bucket through the accumulators). `limits` are
-    ///      [low, high, spread]; ticks are inverted here so in-the-money amounts settle in USDC.
+    ///      [low, high, spread]; ticks are inverted here so in-the-money amounts settle in quote.
     function _shrinkBucket(uint32 bucketId, uint256 preferred, uint128 amount, int24[3] memory limits)
         internal
         returns (int256[2] memory d)
@@ -411,59 +441,59 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     /// @dev Turn signed share claims into token amounts held by the router. A negative claim in one token is covered
     ///      from the other at the oracle price, with the insurance fund as counterparty; what cannot be covered is
     ///      absorbed by the insurance fund.
-    function _payout(int256 sU, int256 sE) internal returns (uint256 usdc, uint256 eth) {
+    function _payout(int256 sQ, int256 sA) internal returns (uint256 quote, uint256 asset) {
         int24 twap = PANOPTIC_POOL.getTWAP();
         // 1. a negative claim in one token is settled against the other token's claim (or absorbed)
-        if (sU < 0) {
-            insurance[U] += sU;
-            if (sE > 0) {
-                int256 take = _min(_convertShares(U, uint256(-sU), twap).toInt256(), sE);
-                sE -= take;
-                insurance[E] += take;
+        if (sQ < 0) {
+            insurance[Q] += sQ;
+            if (sA > 0) {
+                int256 take = _min(_convertShares(Q, uint256(-sQ), twap).toInt256(), sA);
+                sA -= take;
+                insurance[A] += take;
             }
-            sU = 0;
+            sQ = 0;
         }
-        if (sE < 0) {
-            insurance[E] += sE;
-            if (sU > 0) {
-                int256 take = _min(_convertShares(E, uint256(-sE), twap).toInt256(), sU);
-                sU -= take;
-                insurance[U] += take;
+        if (sA < 0) {
+            insurance[A] += sA;
+            if (sQ > 0) {
+                int256 take = _min(_convertShares(A, uint256(-sA), twap).toInt256(), sQ);
+                sQ -= take;
+                insurance[Q] += take;
             }
-            sE = 0;
+            sA = 0;
         }
         // 2. the router may hold less of a token than is owed in it (a physically settled force exercise swaps the
-        //    router's WETH for USDC): pay the shortfall in the other token at the oracle price; the fund keeps the
+        //    router's asset for quote): pay the shortfall in the other token at the oracle price; the fund keeps the
         //    claim on the short token
-        uint256 heldU = _spendable(U);
-        uint256 heldE = _spendable(E);
-        if (uint256(sE) > heldE) {
-            uint256 shortE = uint256(sE) - heldE;
-            uint256 inU = _convertShares(E, shortE, twap);
-            sE = heldE.toInt256();
-            sU += inU.toInt256();
-            insurance[E] += shortE.toInt256();
-            insurance[U] -= inU.toInt256();
-        } else if (uint256(sU) > heldU) {
-            uint256 shortU = uint256(sU) - heldU;
-            uint256 inE = _convertShares(U, shortU, twap);
-            sU = heldU.toInt256();
-            sE += inE.toInt256();
-            insurance[U] += shortU.toInt256();
-            insurance[E] -= inE.toInt256();
+        uint256 heldQ = _spendable(Q);
+        uint256 heldA = _spendable(A);
+        if (uint256(sA) > heldA) {
+            uint256 shortA = uint256(sA) - heldA;
+            uint256 inQ = _convertShares(A, shortA, twap);
+            sA = heldA.toInt256();
+            sQ += inQ.toInt256();
+            insurance[A] += shortA.toInt256();
+            insurance[Q] -= inQ.toInt256();
+        } else if (uint256(sQ) > heldQ) {
+            uint256 shortQ = uint256(sQ) - heldQ;
+            uint256 inA = _convertShares(Q, shortQ, twap);
+            sQ = heldQ.toInt256();
+            sA += inA.toInt256();
+            insurance[Q] += shortQ.toInt256();
+            insurance[A] -= inA.toInt256();
         }
-        if (sU > 0) usdc = _withdrawShares(U, uint256(sU));
-        if (sE > 0) eth = _withdrawShares(E, uint256(sE));
+        if (sQ > 0) quote = _withdrawShares(Q, uint256(sQ));
+        if (sA > 0) asset = _withdrawShares(A, uint256(sA));
     }
 
     /// @dev Shares of token `k` worth the same as `shares` of the other token, at `tick`.
     function _convertShares(uint256 k, uint256 shares, int24 tick) internal view returns (uint256) {
-        if (k == U) {
-            uint256 eth = BucketLib.usdcToEth(CT_USDC.convertToAssets(shares), tick, ETH_IS_TOKEN0);
-            return CT_WETH.convertToShares(eth);
+        if (k == Q) {
+            uint256 asset = BucketLib.quoteToAsset(CT_QUOTE.convertToAssets(shares), tick, ASSET_IS_TOKEN0);
+            return CT_ASSET.convertToShares(asset);
         }
-        uint256 usdc = BucketLib.ethToUsdc(CT_WETH.convertToAssets(shares), tick, ETH_IS_TOKEN0);
-        return CT_USDC.convertToShares(usdc);
+        uint256 quote = BucketLib.assetToQuote(CT_ASSET.convertToAssets(shares), tick, ASSET_IS_TOKEN0);
+        return CT_QUOTE.convertToShares(quote);
     }
 
     /// @dev Shares of token `k` the router can withdraw (one share kept back for Panoptic's round-up on withdraw).
@@ -483,28 +513,21 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     }
 
     function _payBounty(address to, uint256 amount) internal returns (uint256 paid) {
-        if (amount == 0 || insurance[E] <= 0) return 0;
-        uint256 shares = CT_WETH.convertToShares(amount);
-        uint256 cap = _spendable(E);
-        if (uint256(insurance[E]) < cap) cap = uint256(insurance[E]);
+        if (amount == 0 || insurance[A] <= 0) return 0;
+        uint256 shares = CT_ASSET.convertToShares(amount);
+        uint256 cap = _spendable(A);
+        if (uint256(insurance[A]) < cap) cap = uint256(insurance[A]);
         if (shares > cap) {
             shares = cap;
-            amount = CT_WETH.convertToAssets(shares);
+            amount = CT_ASSET.convertToAssets(shares);
         }
         if (amount == 0) return 0;
-        insurance[E] -= _withdraw(E, amount, to).toInt256();
+        insurance[A] -= _withdraw(A, amount, to).toInt256();
         return amount;
     }
 
-    function _sendEth(address to, uint256 amount) internal {
-        if (amount == 0) return;
-        WETH.withdraw(amount);
-        (bool ok,) = to.call{value: amount}("");
-        if (!ok) revert EthTransferFailed();
-    }
-
     function _tokenId(Bucket storage b, uint256 legIndex) internal view returns (TokenId) {
-        return BucketLib.putTokenId(POOL_ID, b.strike, b.width, legIndex, ETH_IS_TOKEN0);
+        return BucketLib.putTokenId(POOL_ID, b.strike, b.width, legIndex, ASSET_IS_TOKEN0);
     }
 
     /// @dev Router-initiated dispatch against the current `_positionList` (already updated to the final list).
@@ -516,11 +539,11 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         (uint256 u0, uint256 e0) = _sharesHeld();
         PANOPTIC_POOL.dispatch(ops, _positionList, sizes, limits, false, 0);
         (uint256 u1, uint256 e1) = _sharesHeld();
-        d[U] = u1.toInt256() - u0.toInt256();
-        d[E] = e1.toInt256() - e0.toInt256();
+        d[Q] = u1.toInt256() - u0.toInt256();
+        d[A] = e1.toInt256() - e0.toInt256();
     }
 
-    /// @dev Burn every open leg of a bucket (inverted limits: ITM amounts are swapped into USDC). Returns the share
+    /// @dev Burn every open leg of a bucket (inverted limits: ITM amounts are swapped into quote). Returns the share
     ///      change with the legs' pending premium added back.
     function _closeAllLegs(uint32 bucketId, int24[3] memory limits) internal returns (int256[2] memory d) {
         Bucket storage b = _buckets[bucketId];
@@ -560,7 +583,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         sid = liveBucketAt[strike];
         if (sid == 0) {
             if (liveBucketCount >= MAX_LIVE_BUCKETS) revert GridFull();
-            if (!BucketLib.isOutOfTheMoney(strike, BucketLib.halfRange(P.width, TICK_SPACING), tick, ETH_IS_TOKEN0)) {
+            if (!BucketLib.isOutOfTheMoney(strike, BucketLib.halfRange(P.width, TICK_SPACING), tick, ASSET_IS_TOKEN0)) {
                 revert StrikeInRange();
             }
             sid = _newBucket(strike, P.width, old.floorOffset);
@@ -586,10 +609,10 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
 
         // Migrants enter the successor at its current accumulators, shifted so that they alone pay the opening cost.
         int256[4] memory snap = [
-            s.accPremium[U],
-            s.accPremium[E],
-            s.accPayout[U] - cost[U].perNotional(notional),
-            s.accPayout[E] - cost[E].perNotional(notional)
+            s.accPremium[Q],
+            s.accPremium[A],
+            s.accPayout[Q] - cost[Q].perNotional(notional),
+            s.accPayout[A] - cost[A].perNotional(notional)
         ];
         if (group == RehedgeMode.TRAILING_PCT) {
             old.trailingSnap = snap;
@@ -623,7 +646,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
 
     function _initLeg(TokenId t, uint32 bucketId, uint256 index) internal {
         (uint128 a0, uint128 a1) = _readAccumulators(t);
-        _legs[t] = Leg({bucketId: bucketId, index: uint8(index), acc0: a0, acc1: a1, pendingU: 0, pendingE: 0});
+        _legs[t] = Leg({bucketId: bucketId, index: uint8(index), acc0: a0, acc1: a1, pendingQ: 0, pendingA: 0});
     }
 
     function _removeFromList(TokenId t) internal {
@@ -639,12 +662,12 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
 
     function _creditBucket(Bucket storage b, int256[2] memory d) internal {
         if (b.totalNotional == 0) {
-            insurance[U] += d[U];
-            insurance[E] += d[E];
+            insurance[Q] += d[Q];
+            insurance[A] += d[A];
             return;
         }
-        b.accPayout[U] += d[U].perNotional(b.totalNotional);
-        b.accPayout[E] += d[E].perNotional(b.totalNotional);
+        b.accPayout[Q] += d[Q].perNotional(b.totalNotional);
+        b.accPayout[A] += d[A].perNotional(b.totalNotional);
     }
 
     function _keeperLimits(Params memory P, bool itmSwap) internal view returns (int24[3] memory) {
@@ -659,7 +682,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         (a0, a1) = SFPM.getAccountPremium(
             PANOPTIC_POOL.poolKey(),
             address(PANOPTIC_POOL),
-            USDC_TOKEN_TYPE,
+            QUOTE_TOKEN_TYPE,
             tl,
             tu,
             PANOPTIC_POOL.getCurrentTick(),
@@ -668,7 +691,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         );
     }
 
-    /// @dev Premium a leg accrued since its last checkpoint, in token amounts [USDC, WETH]. Advances the leg's
+    /// @dev Premium a leg accrued since its last checkpoint, in token amounts [quote, asset]. Advances the leg's
     ///      accumulator snapshot.
     function _accrueLeg(TokenId t, uint128 size) internal returns (uint256[2] memory owed) {
         Leg storage l = _legs[t];
@@ -678,7 +701,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         uint256 d1 = a1 > l.acc1 ? ((uint256(a1) - l.acc1) * liq) >> 64 : 0;
         if (a0 > l.acc0) l.acc0 = a0;
         if (a1 > l.acc1) l.acc1 = a1;
-        (owed[U], owed[E]) = ETH_IS_TOKEN0 ? (d1, d0) : (d0, d1);
+        (owed[Q], owed[A]) = ASSET_IS_TOKEN0 ? (d1, d0) : (d0, d1);
     }
 
     function _premiumFeeBps() internal view returns (uint256) {
@@ -700,19 +723,19 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         for (uint256 i; i < LEGS; i++) {
             if (b.slotMask & (1 << i) == 0) continue;
             uint256[2] memory d = _accrueLeg(_tokenId(b, i), b.legSize[i]);
-            owed[U] += d[U];
-            owed[E] += d[E];
+            owed[Q] += d[Q];
+            owed[A] += d[A];
         }
-        if (owed[U] == 0 && owed[E] == 0) return;
+        if (owed[Q] == 0 && owed[A] == 0) return;
         uint256 fee = _premiumFeeBps();
-        int256 sU = CT_USDC.convertToShares((owed[U] * (BPS + fee)) / BPS).toInt256();
-        int256 sE = CT_WETH.convertToShares((owed[E] * (BPS + fee)) / BPS).toInt256();
+        int256 sQ = CT_QUOTE.convertToShares((owed[Q] * (BPS + fee)) / BPS).toInt256();
+        int256 sA = CT_ASSET.convertToShares((owed[A] * (BPS + fee)) / BPS).toInt256();
         if (b.totalNotional == 0) {
-            insurance[U] -= sU;
-            insurance[E] -= sE;
+            insurance[Q] -= sQ;
+            insurance[A] -= sA;
         } else {
-            b.accPremium[U] += sU.perNotional(b.totalNotional);
-            b.accPremium[E] += sE.perNotional(b.totalNotional);
+            b.accPremium[Q] += sQ.perNotional(b.totalNotional);
+            b.accPremium[A] += sA.perNotional(b.totalNotional);
         }
     }
 
@@ -734,8 +757,8 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         for (uint256 i; i < legs.length; i++) {
             (int256 u, int256 e) = _splitSigned(net[i]);
             Leg storage l = _legs[legs[i]];
-            l.pendingU = u < 0 ? uint256(-u).toUint128() : 0;
-            l.pendingE = e < 0 ? uint256(-e).toUint128() : 0;
+            l.pendingQ = u < 0 ? uint256(-u).toUint128() : 0;
+            l.pendingA = e < 0 ? uint256(-e).toUint128() : 0;
         }
     }
 
@@ -743,15 +766,15 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     function _addPending(int256[2] memory acc, TokenId t) internal view returns (int256[2] memory) {
         Leg storage l = _legs[t];
         uint256 fee = _premiumFeeBps();
-        acc[U] += ((uint256(l.pendingU) * (BPS + fee)) / BPS).toInt256();
-        acc[E] += ((uint256(l.pendingE) * (BPS + fee)) / BPS).toInt256();
+        acc[Q] += ((uint256(l.pendingQ) * (BPS + fee)) / BPS).toInt256();
+        acc[A] += ((uint256(l.pendingA) * (BPS + fee)) / BPS).toInt256();
         return acc;
     }
 
     /// @dev Add pending premium (assets) back to a share delta, converting at the current share price.
     function _withPending(int256[2] memory d, int256[2] memory pendAssets) internal view returns (int256[2] memory) {
-        d[U] += CT_USDC.convertToShares(uint256(pendAssets[U])).toInt256();
-        d[E] += CT_WETH.convertToShares(uint256(pendAssets[E])).toInt256();
+        d[Q] += CT_QUOTE.convertToShares(uint256(pendAssets[Q])).toInt256();
+        d[A] += CT_ASSET.convertToShares(uint256(pendAssets[A])).toInt256();
         return d;
     }
 
@@ -781,19 +804,19 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
             Leg storage l = _legs[removed[j]];
             Bucket storage b = _buckets[l.bucketId];
             uint256[2] memory acc = _accrueLeg(removed[j], b.legSize[l.index]);
-            paid[U] += ((acc[U] + l.pendingU) * (BPS + fee)) / BPS;
-            paid[E] += ((acc[E] + l.pendingE) * (BPS + fee)) / BPS;
+            paid[Q] += ((acc[Q] + l.pendingQ) * (BPS + fee)) / BPS;
+            paid[A] += ((acc[A] + l.pendingA) * (BPS + fee)) / BPS;
             // accrued premium is owed by the bucket's holders like any other
             if (b.totalNotional > 0) {
                 b.accPremium[
-                    U
-                ] += CT_USDC.convertToShares((acc[U] * (BPS + fee)) / BPS).toInt256().perNotional(b.totalNotional);
+                    Q
+                ] += CT_QUOTE.convertToShares((acc[Q] * (BPS + fee)) / BPS).toInt256().perNotional(b.totalNotional);
                 b.accPremium[
-                    E
-                ] += CT_WETH.convertToShares((acc[E] * (BPS + fee)) / BPS).toInt256().perNotional(b.totalNotional);
+                    A
+                ] += CT_ASSET.convertToShares((acc[A] * (BPS + fee)) / BPS).toInt256().perNotional(b.totalNotional);
             }
             uint256 legNotional = uint256(b.legSize[l.index]) * (l.index + 1);
-            weight[j] = BucketLib.intrinsicUsdc(legNotional, b.strike, twap, ETH_IS_TOKEN0);
+            weight[j] = BucketLib.intrinsicQuote(legNotional, b.strike, twap, ASSET_IS_TOKEN0);
             totalWeight += weight[j];
         }
         if (totalWeight == 0) {
@@ -806,8 +829,8 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
 
         (uint256 u, uint256 e) = _sharesHeld();
         int256[2] memory payout;
-        payout[U] = u.toInt256() - _lastShares[U].toInt256() + CT_USDC.convertToShares(paid[U]).toInt256();
-        payout[E] = e.toInt256() - _lastShares[E].toInt256() + CT_WETH.convertToShares(paid[E]).toInt256();
+        payout[Q] = u.toInt256() - _lastShares[Q].toInt256() + CT_QUOTE.convertToShares(paid[Q]).toInt256();
+        payout[A] = e.toInt256() - _lastShares[A].toInt256() + CT_ASSET.convertToShares(paid[A]).toInt256();
 
         uint256[] memory ids = new uint256[](nRemoved);
         for (uint256 j; j < nRemoved; j++) {
@@ -817,8 +840,8 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
             Bucket storage b = _buckets[l.bucketId];
             if (totalWeight > 0) {
                 int256[2] memory share;
-                share[U] = payout[U].scale(weight[j], totalWeight);
-                share[E] = payout[E].scale(weight[j], totalWeight);
+                share[Q] = payout[Q].scale(weight[j], totalWeight);
+                share[A] = payout[A].scale(weight[j], totalWeight);
                 _creditBucket(b, share);
             }
             b.legSize[l.index] = 0;
@@ -835,14 +858,14 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
             }
         }
         if (nRemoved == 0) {
-            insurance[U] += payout[U];
-            insurance[E] += payout[E];
+            insurance[Q] += payout[Q];
+            insurance[A] += payout[A];
         }
 
         // pending premium of the surviving legs may have been settled by third parties too
         _storePending(_positionList);
         _snapshot();
-        emit Reconciled(ids, payout[U], payout[E]);
+        emit Reconciled(ids, payout[Q], payout[A]);
     }
 
     function _isHeld(TokenId t) internal view returns (bool) {
@@ -862,7 +885,7 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
     }
 
     function _snapshot() internal {
-        (_lastShares[U], _lastShares[E]) = _sharesHeld();
+        (_lastShares[Q], _lastShares[A]) = _sharesHeld();
     }
 
     /// @dev Bring a position up to date: accrue its bucket, crystallize its claim, and follow successor pointers left
@@ -903,23 +926,23 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         }
     }
 
-    /// @dev Position equity in ETH at the oracle tick, including accruals not yet crystallized (as of the bucket's last
-    ///      checkpoint). Maintenance applies only while the position is hedged.
+    /// @dev Position equity in asset at the oracle tick, including accruals not yet crystallized (as of the bucket's
+    /// last checkpoint). Maintenance applies only while the position is hedged.
     function _equity(uint256 positionId) internal view returns (int256 equity, uint256 maintenance) {
         int256[2] memory net = _netShares(positionId);
         Bucket storage b = _buckets[_positions[positionId].bucketId];
         int24 twap = PANOPTIC_POOL.getTWAP();
-        int256 eth = _sharesToAssets(CT_WETH, net[E]);
-        int256 usdc = _sharesToAssets(CT_USDC, net[U]);
-        int256 usdcInEth = BucketLib.usdcToEth(_abs(usdc), twap, ETH_IS_TOKEN0).toInt256();
-        equity = eth + (usdc < 0 ? -usdcInEth : usdcInEth);
+        int256 asset = _sharesToAssets(CT_ASSET, net[A]);
+        int256 quote = _sharesToAssets(CT_QUOTE, net[Q]);
+        int256 quoteInAsset = BucketLib.quoteToAsset(_abs(quote), twap, ASSET_IS_TOKEN0).toInt256();
+        equity = asset + (quote < 0 ? -quoteInAsset : quoteInAsset);
         if (b.status == BucketStatus.ACTIVE) {
             maintenance = (uint256(_positions[positionId].notional) * _params.maintenanceBps) / BPS;
         }
     }
 
-    /// @dev A position's claim in shares [USDC, WETH], including accruals not yet crystallized (as of its bucket's last
-    ///      checkpoint; successor buckets left by a rehedge are not followed).
+    /// @dev A position's claim in shares [quote, asset], including accruals not yet crystallized (as of its bucket's
+    /// last checkpoint; successor buckets left by a rehedge are not followed).
     function _netShares(uint256 positionId) internal view returns (int256[2] memory net) {
         Position storage pos = _positions[positionId];
         Bucket storage b = _buckets[pos.bucketId];
@@ -940,49 +963,48 @@ abstract contract RouterBase is IProtectedBuyRouterTypes, ERC6909, ReentrancyGua
         TokenId[] memory list = _positionList;
         if (list.length == 0) return type(uint256).max;
         (,,, LeftRightUnsigned[] memory req,) = PANOPTIC_POOL.getFullPositionsData(address(this), false, list);
-        uint256 rU;
-        uint256 rE;
+        uint256 rQ;
+        uint256 rA;
         for (uint256 i; i < req.length; i++) {
             (uint256 u, uint256 e) = _split(req[i]);
-            rU += u;
-            rE += e;
+            rQ += u;
+            rA += e;
         }
         int24 twap = PANOPTIC_POOL.getTWAP();
-        uint256 requirement = rU + BucketLib.ethToUsdc(rE, twap, ETH_IS_TOKEN0);
+        uint256 requirement = rQ + BucketLib.assetToQuote(rA, twap, ASSET_IS_TOKEN0);
         if (requirement == 0) return type(uint256).max;
-        uint256 collateral =
-            CT_USDC.assetsOf(address(this)) + BucketLib.ethToUsdc(CT_WETH.assetsOf(address(this)), twap, ETH_IS_TOKEN0);
+        uint256 collateral = CT_QUOTE.assetsOf(address(this))
+            + BucketLib.assetToQuote(CT_ASSET.assetsOf(address(this)), twap, ASSET_IS_TOKEN0);
         return (collateral * BPS) / requirement;
     }
 
     function _validateParams(Params memory p) internal view {
         bool ok = p.minReserveBps >= HARD_MIN_RESERVE_BPS && p.minReserveBps <= p.maxReserveBps
-            && p.maxReserveBps <= HARD_MAX_RESERVE_BPS && p.usdcReserveShareBps >= 1000 && p.usdcReserveShareBps <= 9000
-            && p.insuranceFeeBps <= 50 && p.maintenanceBps >= 50 && p.maintenanceBps < p.minReserveBps
-            && p.minHealthBps >= BPS && p.minHealthBps <= 3 * BPS && p.maxRehedgesPerWindow >= 1
-            && p.maxRehedgesPerWindow <= 10 && p.rehedgeWindow >= 1 hours && p.rehedgeWindow <= 7 days
-            && p.gridSpacing >= TICK_SPACING && p.gridSpacing <= 2000 && p.gridSpacing % TICK_SPACING == 0
-            && p.width > 0 && p.width <= 4095 && (p.width * TICK_SPACING) % 2 == 0
-            && (p.width * TICK_SPACING) / 2 <= 2000 && p.keeperTickTolerance >= 10 && p.keeperTickTolerance <= 1000
-            && p.keeperBounty <= MAX_BOUNTY && p.liquidationBounty <= MAX_BOUNTY;
+            && p.maxReserveBps <= HARD_MAX_RESERVE_BPS && p.quoteReserveShareBps >= 1000
+            && p.quoteReserveShareBps <= 9000 && p.insuranceFeeBps <= 50 && p.maintenanceBps >= 50
+            && p.maintenanceBps < p.minReserveBps && p.minHealthBps >= BPS && p.minHealthBps <= 3 * BPS
+            && p.maxRehedgesPerWindow >= 1 && p.maxRehedgesPerWindow <= 10 && p.rehedgeWindow >= 1 hours
+            && p.rehedgeWindow <= 7 days && p.gridSpacing >= TICK_SPACING && p.gridSpacing <= 2000
+            && p.gridSpacing % TICK_SPACING == 0 && p.width > 0 && p.width <= 4095 && (p.width * TICK_SPACING) % 2 == 0
+            && (p.width * TICK_SPACING) / 2 <= 2000 && p.keeperTickTolerance >= 10 && p.keeperTickTolerance <= 1000;
         if (!ok) revert InvalidParams();
     }
 
     function _ct(uint256 k) internal view returns (ICollateralTracker) {
-        return k == U ? CT_USDC : CT_WETH;
+        return k == Q ? CT_QUOTE : CT_ASSET;
     }
 
     function _sharesHeld() internal view returns (uint256 u, uint256 e) {
-        u = CT_USDC.balanceOf(address(this));
-        e = CT_WETH.balanceOf(address(this));
+        u = CT_QUOTE.balanceOf(address(this));
+        e = CT_ASSET.balanceOf(address(this));
     }
 
     function _split(LeftRightUnsigned x) internal view returns (uint256 u, uint256 e) {
-        (u, e) = ETH_IS_TOKEN0 ? (x.leftSlot(), x.rightSlot()) : (x.rightSlot(), x.leftSlot());
+        (u, e) = ASSET_IS_TOKEN0 ? (x.leftSlot(), x.rightSlot()) : (x.rightSlot(), x.leftSlot());
     }
 
     function _splitSigned(LeftRightSigned x) internal view returns (int256 u, int256 e) {
-        (u, e) = ETH_IS_TOKEN0 ? (x.leftSlot(), x.rightSlot()) : (x.rightSlot(), x.leftSlot());
+        (u, e) = ASSET_IS_TOKEN0 ? (x.leftSlot(), x.rightSlot()) : (x.rightSlot(), x.leftSlot());
     }
 
     function _sharesToAssets(ICollateralTracker ct, int256 shares) internal view returns (int256) {

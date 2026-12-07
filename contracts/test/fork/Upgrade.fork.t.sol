@@ -6,6 +6,7 @@ import {TimelockController} from "@openzeppelin/contracts/governance/TimelockCon
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {ITransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ISignatureTransfer} from "permit2/interfaces/ISignatureTransfer.sol";
 import {ProtectedBuyRouter} from "src/ProtectedBuyRouter.sol";
 import {IProtectedBuyRouterTypes as T, IProtectedBuyRouter} from "src/interfaces/IProtectedBuyRouter.sol";
@@ -21,7 +22,14 @@ contract RouterV2 is ProtectedBuyRouter {
     error MigrationFailed();
 
     constructor(ProtectedBuyRouter.Modules memory m)
-        ProtectedBuyRouter(IPanopticPool(M.PANOPTIC_POOL_USDC_WETH), ISignatureTransfer(M.PERMIT2), IWETH(M.WETH), m)
+        ProtectedBuyRouter(
+            IPanopticPool(M.PANOPTIC_POOL_USDC_WETH),
+            IERC20(M.WETH),
+            ISignatureTransfer(M.PERMIT2),
+            IWETH(M.WETH),
+            DeployLib.WETH_MAX_BOUNTY,
+            m
+        )
     {}
 
     function positionsOpened() external view returns (uint256) {
@@ -54,6 +62,10 @@ contract ForeignModule {
         return address(0xBEEF);
     }
 
+    function ASSET() external pure returns (address) {
+        return M.WETH;
+    }
+
     function WETH() external pure returns (address) {
         return M.WETH;
     }
@@ -77,7 +89,7 @@ contract UpgradeForkTest is RouterForkBase {
     }
 
     function _releaseV2() internal returns (DeployLib.Release memory r) {
-        r = DeployLib.deployRelease(DeployLib.mainnetVenue());
+        r = DeployLib.deployRelease(DeployLib.venueOf(dep.router));
         r.implementation = new RouterV2(r.modules);
     }
 
@@ -134,7 +146,7 @@ contract UpgradeForkTest is RouterForkBase {
         T.PositionView memory pa = router.getPosition(a);
         T.PositionView memory pb = router.getPosition(b);
         T.BucketView memory bucket = router.getBucket(pa.bucketId);
-        (int256 eqA,) = router.positionEquityEth(a);
+        (int256 eqA,) = router.positionEquityAsset(a);
         uint256 health = router.accountHealthBps();
         uint256[] memory list = router.positionList();
         int256 ins = router.insurance(1);
@@ -148,7 +160,7 @@ contract UpgradeForkTest is RouterForkBase {
         assertEq(abi.encode(router.getPosition(a)), abi.encode(pa), "position a");
         assertEq(abi.encode(router.getPosition(b)), abi.encode(pb), "position b");
         assertEq(abi.encode(router.getBucket(pa.bucketId)), abi.encode(bucket), "bucket");
-        (int256 eqA2,) = router.positionEquityEth(a);
+        (int256 eqA2,) = router.positionEquityAsset(a);
         assertEq(eqA2, eqA);
         assertEq(router.accountHealthBps(), health);
         assertEq(router.positionList(), list);
@@ -170,7 +182,7 @@ contract UpgradeForkTest is RouterForkBase {
     // ------------------------------------------------------------------ access
 
     function test_fork_upgrade_onlyProxyAdminOwner() public {
-        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.mainnetVenue());
+        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.venueOf(dep.router));
         address[3] memory notUpgrader = [timelock, guardian, alice];
         for (uint256 i; i < notUpgrader.length; i++) {
             vm.startPrank(notUpgrader[i]);
@@ -189,7 +201,7 @@ contract UpgradeForkTest is RouterForkBase {
     }
 
     function test_fork_upgrade_handOverAndFreeze() public {
-        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.mainnetVenue());
+        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.venueOf(dep.router));
         address next = makeAddr("next upgrader");
         vm.prank(upgrader);
         dep.proxyAdmin.transferOwnership(next);
@@ -221,22 +233,27 @@ contract UpgradeForkTest is RouterForkBase {
         ProtectedBuyRouter.Modules memory bad = _copy(m);
         bad.view_ = alice;
         vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, alice));
-        new ProtectedBuyRouter(pp, p2, weth, bad);
+        new ProtectedBuyRouter(pp, IERC20(M.WETH), p2, weth, DeployLib.WETH_MAX_BOUNTY, bad);
         // built for another market
         bad = _copy(m);
         bad.buy = address(new ForeignModule(m.keeper));
         vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, bad.buy));
-        new ProtectedBuyRouter(pp, p2, weth, bad);
+        new ProtectedBuyRouter(pp, IERC20(M.WETH), p2, weth, DeployLib.WETH_MAX_BOUNTY, bad);
+        // same Panoptic market, but protecting the other token
+        bad = _copy(m);
+        bad.user = address(new UserModule(pp, IERC20(M.USDC), p2, weth, m.keeper));
+        vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, bad.user));
+        new ProtectedBuyRouter(pp, IERC20(M.WETH), p2, weth, DeployLib.WETH_MAX_BOUNTY, bad);
         // built for another keeper
         bad = _copy(m);
-        bad.user = address(new UserModule(pp, p2, weth, makeAddr("other keeper")));
+        bad.user = address(new UserModule(pp, IERC20(M.WETH), p2, weth, makeAddr("other keeper")));
         vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, bad.user));
-        new ProtectedBuyRouter(pp, p2, weth, bad);
+        new ProtectedBuyRouter(pp, IERC20(M.WETH), p2, weth, DeployLib.WETH_MAX_BOUNTY, bad);
         // in the wrong place: its functions would not be routed to it
         bad = _copy(m);
         (bad.user, bad.view_) = (m.view_, m.user);
         vm.expectRevert(abi.encodeWithSelector(T.InvalidModule.selector, m.view_));
-        new ProtectedBuyRouter(pp, p2, weth, bad);
+        new ProtectedBuyRouter(pp, IERC20(M.WETH), p2, weth, DeployLib.WETH_MAX_BOUNTY, bad);
     }
 
     // ------------------------------------------------------------------ migrations
@@ -271,7 +288,7 @@ contract UpgradeForkTest is RouterForkBase {
         _sellPuts(_targetStrike(9000), 100 ether);
         uint256 a = _buy(alice, 20_000e6);
 
-        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.mainnetVenue());
+        DeployLib.Release memory r = DeployLib.deployRelease(DeployLib.venueOf(dep.router));
         bytes memory data = DeployLib.upgradeCall(dep.router, r, "");
         address admin = address(dep.proxyAdmin);
         vm.prank(multisig);

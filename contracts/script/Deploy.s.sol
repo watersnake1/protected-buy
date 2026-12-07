@@ -6,9 +6,10 @@ import {TimelockController} from "@openzeppelin/contracts/governance/TimelockCon
 import {DeployLib} from "./DeployLib.sol";
 import {DeployScript} from "./DeployScript.sol";
 
-/// @notice Deploys the Protected Buy Router on Ethereum mainnet as an OpenZeppelin TransparentUpgradeableProxy:
-///         parameters owned by a 48-hour TimelockController, the proxy's ProxyAdmin (upgrades) by a separate 7-day
-///         one, so holders have a week to exit before new code runs.
+/// @notice Deploys the Protected Buy factory on Ethereum mainnet and, through it, the USDC/WETH market's router (an
+///         OpenZeppelin TransparentUpgradeableProxy): parameters owned by a 48-hour TimelockController (which also
+///         gets the factory), the proxy's ProxyAdmin (upgrades) by a separate 7-day one, so holders have a week to
+///         exit before new code runs.
 /// @dev Env: MULTISIG (proposer, executor and canceller of both timelocks; must be a contract such as a Safe, unless
 ///      ALLOW_EOA_MULTISIG=true), GUARDIAN (may pause new entries; defaults to MULTISIG), DEPLOYMENTS_FILE (default
 ///      deployments/mainnet.json on a real broadcast, deployments/mainnet.fork.json otherwise).
@@ -39,10 +40,15 @@ contract Deploy is DeployScript {
         // admin = address(0): each timelock administers itself; role changes go through its own delay
         timelock = new TimelockController(TIMELOCK_DELAY, roles, roles, address(0));
         upgradeTimelock = new TimelockController(UPGRADE_DELAY, roles, roles, address(0));
-        d = DeployLib.deployMainnet(address(timelock), guardian, address(upgradeTimelock), DeployLib.defaultParams());
+        // the broadcaster owns the factory while it adds the first market, then hands it to the timelock
+        d = DeployLib.deployMainnet(
+            msg.sender, address(timelock), guardian, address(upgradeTimelock), DeployLib.defaultParams()
+        );
+        d.factory.setOwner(address(timelock));
         vm.stopBroadcast();
 
         DeployLib.check(d, address(timelock), guardian, address(upgradeTimelock));
+        require(d.factory.owner() == address(timelock), "Deploy: factory owner");
         require(timelock.getMinDelay() == TIMELOCK_DELAY && upgradeTimelock.getMinDelay() == UPGRADE_DELAY, "delays");
         require(upgradeTimelock.hasRole(upgradeTimelock.PROPOSER_ROLE(), multisig), "Deploy: upgrade proposer");
 
@@ -52,6 +58,8 @@ contract Deploy is DeployScript {
         vm.serializeAddress(k, "guardian", guardian);
         vm.serializeAddress(k, "timelock", address(timelock));
         vm.serializeAddress(k, "upgradeTimelock", address(upgradeTimelock));
+        vm.serializeAddress(k, "factory", address(d.factory));
+        vm.serializeBytes32(k, "marketKey", d.key);
         vm.serializeAddress(k, "swapAdapter", address(d.adapter));
         vm.serializeAddress(k, "proxyAdmin", address(d.proxyAdmin));
         vm.serializeAddress(k, "implementation", address(d.implementation));
@@ -61,6 +69,7 @@ contract Deploy is DeployScript {
         vm.serializeAddress(k, "viewModule", d.modules.view_);
         vm.writeJson(vm.serializeAddress(k, "router", address(d.router)), out);
 
+        console2.log("ProtectedBuyFactory", address(d.factory));
         console2.log("TimelockController (params, 48h)", address(timelock));
         console2.log("TimelockController (upgrades: owns the ProxyAdmin, 7d)", address(upgradeTimelock));
         console2.log("ProtectedBuyRouter (proxy)", address(d.router));

@@ -1,6 +1,6 @@
 import type { Address } from 'viem'
 import { useReadContract, useReadContracts } from 'wagmi'
-import { collateralTrackerAbi, ROUTER, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
+import { collateralTrackerAbi, routerAbi, TARGET_CHAIN_ID } from '../config/contracts'
 import { useMarketConfig } from '../config/market'
 
 const RehedgeMode = { NONE: 0, TRAILING_PCT: 1, FIXED_FLOOR: 2 } as const
@@ -13,13 +13,16 @@ export type PositionData = {
   legIndex: number
   mode: number
   floorBps: number
+  /** Protected amount, in asset base units */
   notional: bigint
-  equityEth: bigint
-  maintenanceEth: bigint
-  holdingsUsdc: bigint
-  holdingsWeth: bigint
-  claimableUsdc: bigint
-  claimableWeth: bigint
+  /** Reserve equity and maintenance requirement, in asset base units */
+  equityAsset: bigint
+  maintenanceAsset: bigint
+  /** The position's claim, as token amounts */
+  holdingsQuote: bigint
+  holdingsAsset: bigint
+  claimableQuote: bigint
+  claimableAsset: bigint
   bucket?: BucketData
 }
 
@@ -38,13 +41,13 @@ const signed = (x: bigint | undefined, abs: bigint | undefined) =>
 const abs = (x: bigint) => (x < 0n ? -x : x)
 
 /**
- * Positions whose receipt `owner` holds. Position ids are sequential, so ownership is found with one multicall over
+ * Positions in the selected market whose receipt `owner` holds. Position ids are sequential, so ownership is found with one multicall over
  * `ownerOf(1..nextPositionId-1)`; details, buckets (following rehedge successors) and share values follow.
  */
 export function useOwnedPositions(owner?: Address) {
   const m = useMarketConfig()
-  const enabled = !!ROUTER && !!owner
-  const common = { address: ROUTER, abi: routerAbi, chainId: TARGET_CHAIN_ID } as const
+  const enabled = !!owner
+  const common = { address: m.router, abi: routerAbi, chainId: TARGET_CHAIN_ID } as const
 
   const next = useReadContract({
     ...common,
@@ -67,7 +70,7 @@ export function useOwnedPositions(owner?: Address) {
       (id) =>
         [
           { ...common, functionName: 'getPosition', args: [id] },
-          { ...common, functionName: 'positionEquityEth', args: [id] },
+          { ...common, functionName: 'positionEquityAsset', args: [id] },
           { ...common, functionName: 'positionClaimShares', args: [id] },
         ] as const,
     ),
@@ -82,8 +85,8 @@ export function useOwnedPositions(owner?: Address) {
           mode: number
           floorBps: number
           notional: bigint
-          claimableUsdc: bigint
-          claimableWeth: bigint
+          claimableQuote: bigint
+          claimableAsset: bigint
         }
       | undefined
     const eq = details.data?.[3 * i + 1]?.result as readonly [bigint, bigint] | undefined
@@ -129,37 +132,37 @@ export function useOwnedPositions(owner?: Address) {
   // share balances -> token amounts
   const shareReads = raw.flatMap((r) => [
     {
-      address: m.ctUsdc,
+      address: m.ctQuote,
       abi: collateralTrackerAbi,
       functionName: 'convertToAssets',
       args: [abs(r.sh?.[0] ?? 0n)],
       chainId: TARGET_CHAIN_ID,
     } as const,
     {
-      address: m.ctWeth,
+      address: m.ctAsset,
       abi: collateralTrackerAbi,
       functionName: 'convertToAssets',
       args: [abs(r.sh?.[1] ?? 0n)],
       chainId: TARGET_CHAIN_ID,
     } as const,
     {
-      address: m.ctUsdc,
+      address: m.ctQuote,
       abi: collateralTrackerAbi,
       functionName: 'convertToAssets',
-      args: [abs(r.p?.claimableUsdc ?? 0n)],
+      args: [abs(r.p?.claimableQuote ?? 0n)],
       chainId: TARGET_CHAIN_ID,
     } as const,
     {
-      address: m.ctWeth,
+      address: m.ctAsset,
       abi: collateralTrackerAbi,
       functionName: 'convertToAssets',
-      args: [abs(r.p?.claimableWeth ?? 0n)],
+      args: [abs(r.p?.claimableAsset ?? 0n)],
       chainId: TARGET_CHAIN_ID,
     } as const,
   ])
   const assets = useReadContracts({
     contracts: shareReads,
-    query: { enabled: shareReads.length > 0 && !!m.ctUsdc && !!m.ctWeth, refetchInterval: 15_000 },
+    query: { enabled: shareReads.length > 0, refetchInterval: 15_000 },
   })
 
   const positions: PositionData[] = raw.flatMap((r, i) => {
@@ -182,12 +185,12 @@ export function useOwnedPositions(owner?: Address) {
         mode: r.p.mode,
         floorBps: r.p.floorBps,
         notional: r.p.notional,
-        equityEth: r.eq[0],
-        maintenanceEth: r.eq[1],
-        holdingsUsdc: signed(r.sh[0], a(0)),
-        holdingsWeth: signed(r.sh[1], a(1)),
-        claimableUsdc: signed(r.p.claimableUsdc, a(2)),
-        claimableWeth: signed(r.p.claimableWeth, a(3)),
+        equityAsset: r.eq[0],
+        maintenanceAsset: r.eq[1],
+        holdingsQuote: signed(r.sh[0], a(0)),
+        holdingsAsset: signed(r.sh[1], a(1)),
+        claimableQuote: signed(r.p.claimableQuote, a(2)),
+        claimableAsset: signed(r.p.claimableAsset, a(3)),
         bucket: bucketMap.get(effectiveBucketId),
       },
     ]

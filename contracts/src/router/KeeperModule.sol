@@ -22,8 +22,8 @@ contract KeeperModule is RouterBase {
     using SafeCast for uint256;
     using SafeCast for int256;
 
-    constructor(IPanopticPool panopticPool, ISignatureTransfer permit2, IWETH weth)
-        RouterBase(panopticPool, permit2, weth, address(this))
+    constructor(IPanopticPool panopticPool, IERC20 asset, ISignatureTransfer permit2, IWETH weth)
+        RouterBase(panopticPool, asset, permit2, weth, address(this))
     {}
 
     /// @notice The router functions this module serves.
@@ -79,8 +79,9 @@ contract KeeperModule is RouterBase {
         if (b.groupNotional[trailing] > 0 && b.successorTrailing == 0) {
             newBucketId = _openSuccessor(bucketId, twap + b.floorOffset, RehedgeMode.TRAILING_PCT, P);
         } else if (b.groupNotional[fixed_] > 0 && b.successorFixed == 0) {
-            // FIXED_FLOOR: same strike, only once the ETH price is back above the whole chunk
-            if (!BucketLib.isOutOfTheMoney(b.strike, BucketLib.halfRange(b.width, TICK_SPACING), twap, ETH_IS_TOKEN0)) {
+            // FIXED_FLOOR: same strike, only once the asset price is back above the whole chunk
+            if (!BucketLib.isOutOfTheMoney(b.strike, BucketLib.halfRange(b.width, TICK_SPACING), twap, ASSET_IS_TOKEN0))
+            {
                 revert NotHedgeable();
             }
             newBucketId = _openSuccessor(bucketId, b.strike, RehedgeMode.FIXED_FLOOR, P);

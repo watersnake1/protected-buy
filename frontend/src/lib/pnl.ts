@@ -1,43 +1,43 @@
-import { rangePutValueUsd } from './math'
+import { rangePutValue } from './math'
 
-/** What a protected buy holds, for a profit-and-loss sketch at a later ETH price. */
+/** What a protected buy holds, for a profit-and-loss sketch at a later asset price. Values are in quote units. */
 export interface PnlInputs {
-  /** USDC paid in */
-  usdcIn: number
-  /** all ETH bought: sent to the wallet plus kept in the reserve */
-  ethBought: number
-  /** USDC kept in the reserve */
-  reserveUsdc: number
-  /** ETH covered by the put */
-  notionalEth: number
+  /** quote paid in */
+  quoteIn: number
+  /** all asset bought: sent to the wallet plus kept in the reserve */
+  assetBought: number
+  /** quote kept in the reserve */
+  reserveQuote: number
+  /** asset covered by the put */
+  notional: number
   /** the put's price range: it starts paying below `rangeHigh` and pays in full below `rangeLow` */
   rangeLow: number
   rangeHigh: number
-  /** one-off costs at entry (commission + insurance fee), in USD */
-  feesUsd: number
+  /** one-off costs at entry (commission + insurance fee), in quote */
+  feesQuote: number
 }
 
-/** Average price paid per ETH on the swap. */
+/** Average price paid per unit of asset on the swap. */
 export function entryPrice(i: PnlInputs): number {
-  return (i.usdcIn - i.reserveUsdc) / i.ethBought
+  return (i.quoteIn - i.reserveQuote) / i.assetBought
 }
 
 /**
- * P&L (USD) of the protected buy with ETH at `price`: the ETH (wallet + reserve), the reserve's USDC and the put's
- * value, less entry fees. Premium that streams from the reserve while ETH trades inside the put's range is not
- * included: it depends on time spent there.
+ * P&L (quote units) of the protected buy with the asset at `price`: the asset (wallet + reserve), the reserve's quote
+ * and the put's value, less entry fees. Premium that streams from the reserve while the price trades inside the put's
+ * range is not included: it depends on time spent there.
  */
 export function protectedPnl(i: PnlInputs, price: number): number {
-  const put = rangePutValueUsd(i.notionalEth, i.rangeLow, i.rangeHigh, price)
-  return i.ethBought * price + i.reserveUsdc + put - i.feesUsd - i.usdcIn
+  const put = rangePutValue(i.notional, i.rangeLow, i.rangeHigh, price)
+  return i.assetBought * price + i.reserveQuote + put - i.feesQuote - i.quoteIn
 }
 
-/** P&L (USD) of spending the same USDC on ETH at the same price, with no protection. */
+/** P&L (quote units) of spending the same quote on the asset at the same price, with no protection. */
 export function unprotectedPnl(i: PnlInputs, price: number): number {
-  return (i.usdcIn / entryPrice(i)) * price - i.usdcIn
+  return (i.quoteIn / entryPrice(i)) * price - i.quoteIn
 }
 
-/** The protected buy's P&L however far ETH falls (at a price of zero). */
+/** The protected buy's P&L however far the asset falls (at a price of zero). */
 export function worstCasePnl(i: PnlInputs): number {
   return protectedPnl(i, 0)
 }

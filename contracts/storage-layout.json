@@ -389,13 +389,13 @@
           "type": "t_uint128"
         },
         {
-          "label": "pendingU",
+          "label": "pendingQ",
           "slot": 1,
           "offset": 16,
           "type": "t_uint128"
         },
         {
-          "label": "pendingE",
+          "label": "pendingA",
           "slot": 2,
           "offset": 0,
           "type": "t_uint128"
@@ -420,7 +420,7 @@
           "type": "t_uint16"
         },
         {
-          "label": "usdcReserveShareBps",
+          "label": "quoteReserveShareBps",
           "slot": 0,
           "offset": 4,
           "type": "t_uint16"

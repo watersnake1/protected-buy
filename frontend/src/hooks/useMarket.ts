@@ -1,9 +1,9 @@
 import { useReadContract, useReadContracts } from 'wagmi'
 import { panopticPoolAbi, TARGET_CHAIN_ID, v3PoolAbi } from '../config/contracts'
 import { useMarketConfig } from '../config/market'
-import { tickToEthPrice } from '../lib/math'
+import { tickToPrice } from '../lib/math'
 
-/** Live price from the router's venue (Uniswap v3 USDC/WETH 5 bps) and Panoptic's oracle state. */
+/** Live asset price (in quote units) from the market's Uniswap v3 pool, and Panoptic's oracle state. */
 export function useMarket() {
   const m = useMarketConfig()
   const slot0 = useReadContract({
@@ -18,7 +18,7 @@ export function useMarket() {
       { address: m.panopticPool, abi: panopticPoolAbi, functionName: 'getTWAP', chainId: TARGET_CHAIN_ID },
       { address: m.panopticPool, abi: panopticPoolAbi, functionName: 'isSafeMode', chainId: TARGET_CHAIN_ID },
     ],
-    query: { enabled: !!m.panopticPool, refetchInterval: 12_000 },
+    query: { refetchInterval: 12_000 },
   })
   const tick = slot0.data?.[1]
   const twapTick = panoptic.data?.[0]?.result
@@ -26,9 +26,9 @@ export function useMarket() {
     isLoading: slot0.isLoading,
     error: slot0.error,
     tick,
-    price: tick === undefined ? undefined : tickToEthPrice(tick),
+    price: tick === undefined ? undefined : tickToPrice(tick, m.priceCtx),
     twapTick,
-    twapPrice: twapTick === undefined ? undefined : tickToEthPrice(twapTick),
+    twapPrice: twapTick === undefined ? undefined : tickToPrice(twapTick, m.priceCtx),
     safeMode: panoptic.data?.[1]?.result,
   }
 }
