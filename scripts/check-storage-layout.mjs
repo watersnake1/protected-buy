@@ -40,10 +40,16 @@ function inspect(name) {
   }
 }
 
+// ERC-7201 namespaced variables (newer forge versions list them, e.g. OpenZeppelin Initializable's on the router) live
+// in a hashed slot of their own, so they cannot collide with the sequential layout and are left out of both checks.
+// That also keeps the snapshot the same whichever forge version writes it.
+const namespaced = (id) => id.startsWith('erc7201(')
+
 function layoutOf(name) {
   const raw = JSON.parse(inspect(name))
   const types = {}
   for (const [id, t] of Object.entries(raw.types ?? {})) {
+    if (namespaced(id)) continue
     types[norm(id)] = {
       label: t.label,
       encoding: t.encoding,
@@ -54,7 +60,7 @@ function layoutOf(name) {
       ...(t.members && { members: t.members.map(slotVar) }),
     }
   }
-  return { storage: raw.storage.map(slotVar), types }
+  return { storage: raw.storage.filter((v) => !namespaced(v.type)).map(slotVar), types }
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
