@@ -3,12 +3,13 @@ import { iProtectedBuyRouterAbi, protectedBuyFactoryAbi } from '../generated/con
 import { SUPPORTED_CHAINS, type SupportedChainId } from './addresses'
 
 /**
- * Chain the app reads from and transacts on: 1 (Ethereum), 11155111 (Sepolia) or 31337 (anvil mainnet fork, see
- * `pnpm dev:setup`). An anvil fork of Sepolia keeps chain id 11155111: point VITE_SEPOLIA_RPC_URL at it.
+ * Chain the app reads from and transacts on: 1 (Ethereum), 11155111 (Sepolia), 8453 (Base) or 31337 (a local anvil
+ * fork of mainnet, see `pnpm dev:setup`, or of Base with VITE_ANVIL_FORK=base). An anvil fork of Sepolia keeps chain
+ * id 11155111: point VITE_SEPOLIA_RPC_URL at it.
  */
 const configuredChainId = Number(import.meta.env.VITE_CHAIN_ID) || 1
 if (!(configuredChainId in SUPPORTED_CHAINS)) {
-  throw new Error(`VITE_CHAIN_ID ${configuredChainId} is not supported (use 1, 11155111 or 31337)`)
+  throw new Error(`VITE_CHAIN_ID ${configuredChainId} is not supported (use 1, 11155111, 8453 or 31337)`)
 }
 export const TARGET_CHAIN_ID = configuredChainId as SupportedChainId
 export const TARGET_CHAIN = SUPPORTED_CHAINS[TARGET_CHAIN_ID]

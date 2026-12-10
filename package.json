@@ -21,6 +21,7 @@
     "anvil:fork": "anvil --fork-url \"$MAINNET_RPC_URL\" --chain-id 31337 --block-time 12",
     "dev": "pnpm --filter frontend dev",
     "dev:setup": "node scripts/dev-setup.mjs",
+    "dev:setup:base": "node scripts/dev-setup-base.mjs",
     "anvil:fork:sepolia": "anvil --fork-url \"$SEPOLIA_RPC_URL\" --port 8546",
     "anvil:fork:base": "anvil --fork-url \"${BASE_RPC_URL:-https://mainnet.base.org}\" --chain-id 31337 --port 8547",
     "deploy:sepolia": "node scripts/deploy-sepolia.mjs",

@@ -130,9 +130,10 @@ with no positions in the new market. Panoptic V2 is BUSL-1.1; this deploys it on
 | `pnpm dev` | Frontend dev server |
 | `pnpm dev:setup` | Deploy and seed the router on a running `anvil:fork` (see above) |
 | `pnpm deploy:sepolia` | Sepolia deployment (see above); `--dry-run` against `pnpm anvil:fork:sepolia` |
-| `pnpm frontend:env <anvil\|sepolia> [--fork]` | Point the frontend at a deployment (writes `frontend/.env.local`) |
+| `pnpm frontend:env <anvil\|sepolia\|base> [--fork]` | Point the frontend at a deployment (writes `frontend/.env.local`) |
 | `pnpm anvil:fork` | Local anvil forked from mainnet (chain id 31337, the frontend's "Foundry" chain) |
 | `pnpm anvil:fork:base` | Local anvil forked from Base (`BASE_RPC_URL` or the public RPC; chain id 31337, port 8547) |
+| `pnpm dev:setup:base` | Deploy Panoptic (fork only), the router and sellers on a running `anvil:fork:base`; fund a dev wallet |
 | `pnpm test` | Contract and frontend tests |
 | `pnpm fmt` | `forge fmt` and Prettier |
 
@@ -200,6 +201,11 @@ PANOPTIC_DEPLOYMENTS_FILE=deployments/base-panoptic.fork.json MULTISIG=0xf39Fd6e
 PANOPTIC_POOL=0x... MULTISIG=0xSafe... forge script script/base/DeployBase.s.sol --rpc-url base --account deployer \
   --broadcast --verify
 ```
+
+To try the app on a Base fork: `pnpm anvil:fork:base`, then `pnpm dev:setup:base` (deploys Panoptic on the fork,
+the router, put sellers on its grid, and 20,000 USDC for anvil account #1 or `DEV_USER`; writes `frontend/.env.local`
+with `VITE_ANVIL_FORK=base`), then `pnpm dev`. Against Base itself the app uses `VITE_CHAIN_ID=8453` and
+`VITE_BASE_RPC_URL` (empty: Base's public RPC); `pnpm frontend:env base` sets it up from `deployments/base.json`.
 
 `test/fork/Base.fork.t.sol` runs the same deployment and a buy and two unwinds on a Base fork (needs `BASE_RPC_URL`;
 `BASE_FORK_BLOCK` pins a block). The deployment is ten transactions, about 26.1M gas: roughly 0.00016 ETH at Base's

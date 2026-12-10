@@ -6,6 +6,7 @@ import { MarketStrip } from './components/MarketStrip'
 import { PnlChart } from './components/PnlChart'
 import { PositionsPanel } from './components/PositionsPanel'
 import { Notice } from './components/ui'
+import { ANVIL_FORK } from './config/addresses'
 import { FACTORY, ROUTER, TARGET_CHAIN, TARGET_CHAIN_ID } from './config/contracts'
 import { useMarkets, type Market } from './config/market'
 import { defaultDraft, type BuyDraft } from './hooks/useBuyQuote'
@@ -61,9 +62,20 @@ function NotConfigured() {
   return (
     <Notice tone="blue">
       No factory configured for {TARGET_CHAIN.name}.{' '}
-      {TARGET_CHAIN_ID === 31337 ? (
+      {TARGET_CHAIN_ID === 31337 && ANVIL_FORK === 'base' ? (
+        <>
+          Run <code>pnpm anvil:fork:base</code> and <code>pnpm dev:setup:base</code>, then restart <code>pnpm dev</code>
+          .
+        </>
+      ) : TARGET_CHAIN_ID === 31337 ? (
         <>
           Run <code>pnpm anvil:fork</code> and <code>pnpm dev:setup</code>, then restart <code>pnpm dev</code>.
+        </>
+      ) : TARGET_CHAIN_ID === 8453 ? (
+        <>
+          The router needs a Panoptic V2 market on Base, which Panoptic has not launched yet. Once deployed with{' '}
+          <code>script/base/DeployBase.s.sol</code>, run <code>pnpm frontend:env base</code> and restart{' '}
+          <code>pnpm dev</code>.
         </>
       ) : TARGET_CHAIN_ID === 11155111 ? (
         <>

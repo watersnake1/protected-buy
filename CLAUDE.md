@@ -27,7 +27,8 @@ and flag new divergences rather than silently deviating.
   `include` list in `frontend/wagmi.config.ts`.
 - Keep `contracts/src/libraries/MainnetAddresses.sol` and `frontend/src/config/addresses.ts` in sync, and
   `frontend/src/lib/math.ts` in step with `BucketLib` (its tests share expected values with `BucketLib.t.sol`).
-- Frontend: chains 1, 11155111 and 31337 (`VITE_CHAIN_ID`). Per-chain WETH and Uniswap quoter live in
+- Frontend: chains 1, 11155111, 8453 and 31337 (`VITE_CHAIN_ID`; a 31337 fork is of mainnet unless
+  `VITE_ANVIL_FORK=base`). Per-chain WETH and Uniswap quoter live in
   `frontend/src/config/addresses.ts`. Markets come from the factory (`VITE_FACTORY_ADDRESS`; or a single
   `VITE_ROUTER_ADDRESS`), and each market's tokens, pool and Panoptic contracts from its router (`config/market.tsx`,
   which only renders panels once the market has loaded). Amounts and prices use the market's tokens (`lib/tokens.ts`):
