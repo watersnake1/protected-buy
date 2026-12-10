@@ -24,6 +24,7 @@ abstract contract DeployScript is Script {
     function _chainName() internal view returns (string memory) {
         if (block.chainid == 1) return "mainnet";
         if (block.chainid == 11_155_111) return "sepolia";
+        if (block.chainid == 8453) return "base";
         return vm.toString(block.chainid);
     }
 }

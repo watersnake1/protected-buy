@@ -132,6 +132,7 @@ with no positions in the new market. Panoptic V2 is BUSL-1.1; this deploys it on
 | `pnpm deploy:sepolia` | Sepolia deployment (see above); `--dry-run` against `pnpm anvil:fork:sepolia` |
 | `pnpm frontend:env <anvil\|sepolia> [--fork]` | Point the frontend at a deployment (writes `frontend/.env.local`) |
 | `pnpm anvil:fork` | Local anvil forked from mainnet (chain id 31337, the frontend's "Foundry" chain) |
+| `pnpm anvil:fork:base` | Local anvil forked from Base (`BASE_RPC_URL` or the public RPC; chain id 31337, port 8547) |
 | `pnpm test` | Contract and frontend tests |
 | `pnpm fmt` | `forge fmt` and Prettier |
 
@@ -176,6 +177,34 @@ MULTISIG=0xSafe... forge script script/Deploy.s.sol --rpc-url mainnet --account 
 Simulations, and runs against anvil, record to `deployments/*.fork.json` (git-ignored), never to the real record. To
 rehearse the whole thing with transactions, broadcast to `pnpm anvil:fork` (`--rpc-url anvil --unlocked --sender
 <anvil account>`, `MULTISIG=<that account> ALLOW_EOA_MULTISIG=true`).
+
+### Deploying to Base
+
+`script/base/DeployBase.s.sol` deploys the factory and the WETH/USDC router on Base, with the same governance as
+mainnet (48-hour parameter timelock, which also gets the factory; 7-day upgrade timelock owning the `ProxyAdmin`).
+**Panoptic V2 is not deployed on Base yet**, so the router has no market to hedge on: the script needs `PANOPTIC_POOL`,
+a Panoptic V2 market on Base's v3 WETH/USDC 5 bps pool, and refuses anything else. On Base WETH is token0 (the
+reverse of mainnet). Addresses live in `contracts/src/libraries/BaseAddresses.sol`.
+
+```sh
+# rehearse on a local fork (BASE_RPC_URL, or Base's public RPC): Panoptic is deployed on the fork only
+pnpm anvil:fork:base                                                        # terminal 1 (port 8547, chain id 31337)
+cd contracts
+forge script script/base/DeployPanopticBaseFork.s.sol --rpc-url http://127.0.0.1:8547 --broadcast \
+  --unlocked --sender 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+PANOPTIC_DEPLOYMENTS_FILE=deployments/base-panoptic.fork.json MULTISIG=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 \
+  ALLOW_EOA_MULTISIG=true forge script script/base/DeployBase.s.sol --rpc-url http://127.0.0.1:8547 --broadcast \
+  --unlocked --sender 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+
+# for real, once Panoptic has a market on Base
+PANOPTIC_POOL=0x... MULTISIG=0xSafe... forge script script/base/DeployBase.s.sol --rpc-url base --account deployer \
+  --broadcast --verify
+```
+
+`test/fork/Base.fork.t.sol` runs the same deployment and a buy and two unwinds on a Base fork (needs `BASE_RPC_URL`;
+`BASE_FORK_BLOCK` pins a block). The deployment is ten transactions, about 26.1M gas: roughly 0.00016 ETH at Base's
+0.006 gwei (December 2026), almost all of it L2 execution; see `docs/implementation-notes.md` §7. Upgrades work as on
+mainnet (`UpgradeRouter` / `ExecuteUpgrade` with `--rpc-url base`).
 
 ### Upgrading the router
 
