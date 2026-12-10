@@ -27,7 +27,8 @@ and flag new divergences rather than silently deviating.
   `include` list in `frontend/wagmi.config.ts`.
 - Keep `contracts/src/libraries/MainnetAddresses.sol` and `frontend/src/config/addresses.ts` in sync, and
   `frontend/src/lib/math.ts` in step with `BucketLib` (its tests share expected values with `BucketLib.t.sol`).
-- Frontend: chains 1, 11155111 and 31337 (`VITE_CHAIN_ID`). Per-chain WETH and Uniswap quoter live in
+- Frontend: chains 1, 11155111, 8453 and 31337 (`VITE_CHAIN_ID`; a 31337 fork is of mainnet unless
+  `VITE_ANVIL_FORK=base`). Per-chain WETH and Uniswap quoter live in
   `frontend/src/config/addresses.ts`. Markets come from the factory (`VITE_FACTORY_ADDRESS`; or a single
   `VITE_ROUTER_ADDRESS`), and each market's tokens, pool and Panoptic contracts from its router (`config/market.tsx`,
   which only renders panels once the market has loaded). Amounts and prices use the market's tokens (`lib/tokens.ts`):
@@ -35,6 +36,9 @@ and flag new divergences rather than silently deviating.
   Positions are found by scanning `ownerOf` over sequential ids. `useTx` simulates (to decode reverts) and adds a
   25% gas buffer: Panoptic's gas use varies with time.
 - Local dev: `pnpm anvil:fork`, then `pnpm dev:setup`, then `pnpm dev` (see README).
+- Base: `script/base/DeployBase.s.sol` needs `PANOPTIC_POOL` (Panoptic V2 is not on Base yet). Rehearse on
+  `pnpm anvil:fork:base` with `DeployPanopticBaseFork.s.sol` (fork only: Panoptic is BUSL-1.1). Base fork tests need
+  `BASE_RPC_URL`. Addresses: `src/libraries/BaseAddresses.sol` (WETH is token0 of WETH/USDC there).
 - Sepolia: `pnpm deploy:sepolia` (rehearse with `--dry-run` on `pnpm anvil:fork:sepolia`). Scripts that deploy
   Panoptic must not import the router (Panoptic builds without via-IR, the router needs it). Panoptic's sources use
   OZ v5.0.2 (`lib/openzeppelin-contracts-panoptic`, context remapping); after remapping changes run `forge build --force`.
